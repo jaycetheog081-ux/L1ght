@@ -1,8 +1,8 @@
 # Vendored Lara components
 
-This directory contains the minimum exploit sources and two linked libraries needed by FlagFlipper, copied from [rooootdev/lara](https://github.com/rooootdev/lara) commit `879e3fae0822776d1f75f91d9f2d1aee505f339e`.
+This directory contains the minimum exploit sources and two linked libraries needed by L1ght (via FlagFlipper), copied from [rooootdev/lara](https://github.com/rooootdev/lara) commit `879e3fae0822776d1f75f91d9f2d1aee505f339e`.
 
-FlagFlipper removes Lara's launchd KRW handoff and recovery code from
+L1ght (following FlagFlipper) removes Lara's launchd KRW handoff and recovery code from
 `kexploit/darksword.m`. The persistence header and implementation are not
 included, and no persistence preference or compile-time switch remains. The
 kernel-access path used for the current app process is otherwise unchanged.

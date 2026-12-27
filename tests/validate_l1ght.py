@@ -109,6 +109,13 @@ def main():
     ])
     check("bridge drives both Terminus and DarkSword KRW", ok_backends)
 
+    # 6b. vendored DarkSword hook resolves renamed L1ght bridge symbols
+    ds = read("Vendor/Lara/kexploit/darksword.m")
+    ok_ds = ('#import "L1ghtTerminusBridge.h"' in ds
+             and "FFTerminusIsActive" not in ds and "L1ghtTerminusIsActive" in ds
+             and "L1ghtTerminusKRead" in ds and "L1ghtTerminusKWrite" in ds)
+    check("vendored DarkSword uses L1ght bridge symbols", ok_ds)
+
     # 7. universal Terminus gate: build prefixes, no static machine allow-list
     gate_fn = impl[impl.find("BOOL L1ghtTerminusDeviceSupported"):impl.find("NSString *L1ghtTerminusTargetName")]
     ok_universal = (
