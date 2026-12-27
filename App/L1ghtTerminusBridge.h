@@ -52,6 +52,8 @@ FOUNDATION_EXPORT BOOL L1ghtKernelIsActive(void);
 FOUNDATION_EXPORT int L1ghtKernelProbe(void);
 FOUNDATION_EXPORT int L1ghtKernelRead64(uint64_t address, uint64_t * _Nullable value);
 FOUNDATION_EXPORT int L1ghtKernelWrite64(uint64_t address, uint64_t value);
+FOUNDATION_EXPORT int L1ghtKernelReadBuffer(uint64_t address, void *buffer, size_t size);
+FOUNDATION_EXPORT int L1ghtKernelWriteBuffer(uint64_t address, const void *buffer, size_t size);
 FOUNDATION_EXPORT NSString *L1ghtKernelProfileDescription(void);
 FOUNDATION_EXPORT NSString *L1ghtKernelInfoSummary(void);
 FOUNDATION_EXPORT uint64_t L1ghtKernelBaseAddress(void);

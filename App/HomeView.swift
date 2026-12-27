@@ -5,6 +5,7 @@ import SwiftUI
 struct HomeView: View {
   @ObservedObject private var access = AccessController.shared
   @ObservedObject private var log = L1ghtLog.shared
+  @ObservedObject private var remote = RemoteCallModel.shared
 
   @State private var kernelBackend = "Not prepared"
   @State private var kernelActive = false
@@ -81,7 +82,7 @@ struct HomeView: View {
       }
 
       Section("Capabilities") {
-        LabeledContent("FeatureFlags tweaks", value: access.isReady ? "Available" : "Prepare access")
+        LabeledContent("RemoteCall tweaks", value: access.isReady ? (remote.ready ? "Session ready" : "Ready to open session") : "Prepare access")
         LabeledContent("Kernel R/W", value: kernelStatusText)
         LabeledContent("Kernel backend", value: kernelBackend)
         LabeledContent("Profile", value: kernelProfile)
@@ -99,7 +100,7 @@ struct HomeView: View {
       } header: {
         Text("Latest activity")
       } footer: {
-        Text("Credits: FlagFlipper layout and safe FeatureFlags storage, DarkSword/Lara kernel access, Terminus + FilzaJailed27 ANE kernel R/W and dynamic profiles.")
+        Text("Credits: Cyanide and Lara tweak research (RemoteCall, DarkSword, SBCustomizer, Layout Extras, StatBar, NSBar, NiceBar Lite, Gravity Lite, Powercuff, Floating Dock, Locked Previews, Silent Automations, SB Materials), Terminus + FilzaJailed27 ANE kernel R/W and dynamic profiles, plus L1ght originals Cylinder Reborn and Dock 3D.")
       }
     }
     .navigationTitle("L1ght")

@@ -8,6 +8,7 @@
 #import "target_profile.h"
 
 #import <Foundation/Foundation.h>
+#include <mach/mach.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -731,6 +732,73 @@ int L1ghtKernelWrite64(uint64_t address, uint64_t value) {
     }
     if (L1ghtDarkSwordReady()) {
         ds_kwritebuf(address, &value, sizeof(value));
+        gLastError = @"";
+        return 0;
+    }
+    FFSetError(@"No kernel backend is ready. Prepare Access first.");
+    return -1;
+}
+
+int L1ghtKernelReadBuffer(uint64_t address, void *buffer, size_t size) {
+    if (size == 0) return KRWStatusOK;
+    if (!buffer) return KRWStatusInvalidArgument;
+    if (gTerminusMode) {
+        if (!(gBackendActive && krw_is_ready())) {
+            FFSetError(@"Start the Terminus kernel session first.");
+            return KRWStatusNotReady;
+        }
+        uint8_t *dst = (uint8_t *)buffer;
+        const size_t pageSize = (size_t)vm_page_size ?: 0x4000;
+        for (size_t off = 0; off < size; ) {
+            uint64_t at = address + off;
+            size_t chunk = size - off < 8 ? size - off : 8;
+            size_t toPageEnd = pageSize - (size_t)(at & (pageSize - 1));
+            if (chunk > toPageEnd) chunk = toPageEnd;
+            int status = krw_kreadbuf(at, dst + off, chunk);
+            if (status != KRWStatusOK) {
+                FFSetErrorFromKRW(@"Terminus kernel read failed");
+                memset(buffer, 0, size);
+                return status;
+            }
+            off += chunk;
+        }
+        return KRWStatusOK;
+    }
+    if (L1ghtDarkSwordReady()) {
+        ds_kreadbuf(address, buffer, size);
+        gLastError = @"";
+        return 0;
+    }
+    FFSetError(@"No kernel backend is ready. Prepare Access first.");
+    return -1;
+}
+
+int L1ghtKernelWriteBuffer(uint64_t address, const void *buffer, size_t size) {
+    if (size == 0) return KRWStatusOK;
+    if (!buffer) return KRWStatusInvalidArgument;
+    if (gTerminusMode) {
+        if (!(gBackendActive && krw_is_ready())) {
+            FFSetError(@"Start the Terminus kernel session first.");
+            return KRWStatusNotReady;
+        }
+        const uint8_t *src = (const uint8_t *)buffer;
+        const size_t pageSize = (size_t)vm_page_size ?: 0x4000;
+        for (size_t off = 0; off < size; ) {
+            uint64_t at = address + off;
+            size_t chunk = size - off < 8 ? size - off : 8;
+            size_t toPageEnd = pageSize - (size_t)(at & (pageSize - 1));
+            if (chunk > toPageEnd) chunk = toPageEnd;
+            int status = krw_kwritebuf(at, src + off, chunk);
+            if (status != KRWStatusOK) {
+                FFSetErrorFromKRW(@"Terminus kernel write failed");
+                return status;
+            }
+            off += chunk;
+        }
+        return KRWStatusOK;
+    }
+    if (L1ghtDarkSwordReady()) {
+        ds_kwritebuf(address, buffer, size);
         gLastError = @"";
         return 0;
     }

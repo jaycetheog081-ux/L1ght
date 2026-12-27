@@ -75,7 +75,7 @@ final class AccessController: ObservableObject {
           let access = AccessController.shared
           access.progress = 1
           access.isReady = true
-          access.message = "Access ready. Kernel R/W and FeatureFlags are available."
+          access.message = "Access ready. Kernel R/W and RemoteCall tweaks are available."
           access.isWorking = false
           L1ghtLog.shared.append("Access ready via Terminus; sandbox tokens cached for this boot.")
         }
@@ -136,7 +136,7 @@ final class AccessController: ObservableObject {
         access.isReady = sandboxReady
         access.progress = 1
         access.message = sandboxReady
-          ? "Access ready. Kernel R/W and FeatureFlags are available."
+          ? "Access ready. Kernel R/W and RemoteCall tweaks are available."
           : "File access failed; no tweaks changed."
         access.isWorking = false
         L1ghtLog.shared.append(sandboxReady

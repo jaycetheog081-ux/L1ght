@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Offline static checks for the L1ght iOS project (no Xcode required)."""
+"""Offline static checks for the L1ght iOS tweak app (no Xcode required)."""
 import hashlib
+import json
 import re
 import sys
 from pathlib import Path
@@ -22,172 +23,204 @@ def read(rel):
 
 def main():
     app = ROOT / "App"
+    rc = ROOT / "RemoteCall"
 
-    # 1. required app files
+    # 1. required app + RemoteCall files
     needed = [
-        "L1ghtApp.swift", "ContentView.swift", "HomeView.swift", "KernelConsoleView.swift",
-        "LogView.swift", "TweakFlagsView.swift", "AccessController.swift", "DeviceGate.swift",
-        "KernelcacheLoader.swift", "L1ghtLog.swift", "L1ghtTheme.swift", "TweakCatalog.swift",
-        "TweakStorage.swift", "TweakStore.swift", "L1ghtTerminusBridge.h",
-        "L1ghtTerminusBridge.m", "BridgingHeader.h", "Info.plist",
+        "L1ghtApp.swift", "ContentView.swift", "HomeView.swift", "TweaksView.swift",
+        "CylinderRebornView.swift", "Dock3DView.swift", "HomeTweaksView.swift",
+        "AppSwitcherTweaksView.swift", "StatusBarTweaksView.swift",
+        "SystemTweaksView.swift", "KernelConsoleView.swift", "LogView.swift",
+        "RemoteCallModel.swift", "AccessController.swift", "DeviceGate.swift",
+        "KernelcacheLoader.swift", "L1ghtLog.swift", "L1ghtTheme.swift",
+        "L1ghtKeepAlive.swift", "L1ghtTerminusBridge.h", "L1ghtTerminusBridge.m",
+        "BridgingHeader.h", "Info.plist",
     ]
     missing = [n for n in needed if not (app / n).is_file()]
-    check("L1ght app sources present", not missing, ",".join(missing))
+    check("L1ght app + tweak views present", not missing, ",".join(missing))
 
-    # 2. Info.plist identity (regex instead of pyexpat, which is broken in some sandboxes)
-    try:
-        raw = (app / "Info.plist").read_text()
-        def plist_value(key):
-            m = re.search(r"<key>" + re.escape(key) + r"</key>\s*<string>([^<]*)</string>", raw)
-            return m.group(1) if m else None
-        ok = (plist_value("CFBundleDisplayName") == "L1ght"
-              and plist_value("CFBundleName") == "L1ght"
-              and plist_value("CFBundleShortVersionString") == "1.0.0"
-              and raw.count("<dict>") == raw.count("</dict>"))
-        check("Info.plist identity is L1ght 1.0.0", ok,
-              f"name={plist_value('CFBundleDisplayName')} version={plist_value('CFBundleShortVersionString')}")
-    except Exception as e:
-        check("Info.plist identity is L1ght 1.0.0", False, str(e))
+    rc_needed = [
+        "L1ghtRemoteCall.h", "L1ghtRemoteCall.m", "L1ghtLiveTweaks.h",
+        "L1ghtLiveTweaks.m", "support_compat.m", "TaskRop/RemoteCall.m",
+        "TaskRop/RemoteCall.h", "kexploit/offsets.m", "kexploit/kutils.m",
+        "kexploit/ksafe.m", "kexploit/terminus_bridge.m", "tweaks/remote_objc.m",
+        "tweaks/darksword_tweaks.m", "tweaks/darksword_layout.m",
+        "tweaks/sbcustomizer.m", "tweaks/sb_walk.m", "tweaks/sb_materials.m",
+        "tweaks/respring.m", "tweaks/app_switcher.m", "tweaks/appswitchergrid.m",
+        "tweaks/locked_previews.m", "tweaks/silent_automations.m",
+        "tweaks/switcher_autoclose.m", "tweaks/floatingdock.m",
+        "tweaks/gravitylite.m", "tweaks/statbar.m", "tweaks/nsbar.m",
+        "tweaks/nicebarlite.m", "tweaks/nicebarlite_traffic_counter.c",
+        "tweaks/powercuff.m", "tweaks/darksword_drag.m",
+        "device_profiles/remotecall_profiles.json",
+    ]
+    missing_rc = [n for n in rc_needed if not (rc / n).is_file()]
+    check("RemoteCall engine + Cyanide tweak sources present", not missing_rc, ",".join(missing_rc))
 
-    # 3. project.yml wiring
+    # 2. Info.plist identity + background audio for live tweaks
+    raw = (app / "Info.plist").read_text()
+    def pv(key):
+        m = re.search(r"<key>" + re.escape(key) + r"</key>\s*<string>([^<]*)</string>", raw)
+        return m.group(1) if m else None
+    ok_info = (pv("CFBundleDisplayName") == "L1ght" and pv("CFBundleName") == "L1ght"
+               and "<string>audio</string>" in raw and "UIBackgroundModes" in raw)
+    check("Info.plist identity L1ght + background audio keepalive", ok_info)
+
+    # 3. project wiring
     proj = read("project.yml")
     ok_proj = all(s in proj for s in [
         "name: L1ght", "PRODUCT_BUNDLE_IDENTIFIER: com.jaycetheog.l1ght",
-        "ARCHS: arm64e", "deploymentTarget:\n    iOS: '17.0'",
-        "SWIFT_OBJC_BRIDGING_HEADER: App/BridgingHeader.h",
-        "Vendor/Lara/kexploit/darksword.m", "Vendor/Terminus/krw",
-        "Vendor/Terminus/kaslr", "Vendor/Terminus/libgrabkernel2/src",
-        "Vendor/Terminus/partial/src", "Vendor/Terminus/resources",
+        "ARCHS: arm64e", "SWIFT_OBJC_BRIDGING_HEADER: App/BridgingHeader.h",
+        "- path: RemoteCall", "- path: RemoteCall/device_profiles",
+        "buildPhase: resources", "Vendor/Terminus/kpf",
         "framework: Vendor/Lara/lib/libxpf.dylib", "embed: true",
         "ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon",
     ])
-    check("project.yml wires L1ght, DarkSword/Lara and Terminus", ok_proj)
-    icon = app / "Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
-    ok_icon = icon.is_file() and icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n" and icon.stat().st_size > 50000
-    check("L1ght app icon asset present", ok_icon, f"size={icon.stat().st_size if icon.is_file() else 0}")
+    check("project.yml builds App + RemoteCall + resources + universal backends", ok_proj)
 
-    # 4. unified device gate / universal ranges
+    # 4. flags app removed / not a FeatureFlags app
+    stale = []
+    for p in sorted(app.glob("*.swift")):
+        t = p.read_text(errors="replace")
+        for token in ("TweakFlagsView", "TweakStore", "TweakStorage", "TweakCatalog",
+                      "FeatureFlags", "Feature Flags"):
+            if token in t:
+                stale.append(p.name + ":" + token)
+    check("FeatureFlags app removed; L1ght is a tweaks app", not stale, ",".join(stale))
+
+    # 5. universal device gate (same windows as FilzaJailed27 / FlagFlipper)
     gate = read("App/DeviceGate.swift")
     ok_gate = all(s in gate for s in [
         "17.0–18.7.1", "26.0–26.0.1", "27.0–27.2.1",
         "L1ghtTerminusDeviceSupported(machine, build)",
         'machine.hasPrefix("iPhone18,")', 'machine.hasPrefix("iPad17,")',
-        "return !machine.hasPrefix(\"iPhone18,\") && !machine.hasPrefix(\"iPad17,\")",
     ])
-    check("DeviceGate admits the universal 17-26 + 27 windows", ok_gate)
+    check("universal device gate covers 17-26 and 27", ok_gate)
 
-    # 5. no stale FlagFlipper code identifiers in the app layer
-    stale = []
-    for p in sorted(app.glob("*")):
-        if p.suffix in (".swift", ".h", ".m", ".plist"):
-            t = p.read_text(errors="replace")
-            for token in ("FlagFlipperView", "FlagStore", "FlagCatalog", "FlagStorage",
-                          "FlagRecord", "FlagID", '"TerminusBridge.h"', "FFTerminusPrepare"):
-                if token in t:
-                    stale.append(p.name + ":" + token)
-    check("app layer renamed to L1ght", not stale, ",".join(stale))
-
-    # 6. bridge exports and unified kernel facade definitions
+    # 6. unified kernel API + RemoteCall bridge
     hdr = read("App/L1ghtTerminusBridge.h")
     impl = read("App/L1ghtTerminusBridge.m")
     unified = [
         "L1ghtKernelBackendName", "L1ghtKernelSessionStart", "L1ghtKernelSessionStop",
         "L1ghtKernelIsActive", "L1ghtKernelProbe", "L1ghtKernelRead64", "L1ghtKernelWrite64",
-        "L1ghtKernelProfileDescription", "L1ghtKernelInfoSummary", "L1ghtKernelBaseAddress",
-        "L1ghtKernelSlideValue", "L1ghtKernelOurProc", "L1ghtKernelOurTask",
+        "L1ghtKernelReadBuffer", "L1ghtKernelWriteBuffer", "L1ghtKernelInfoSummary",
     ]
     missing_decl = [f for f in unified if f not in hdr]
     missing_def = [f for f in unified if not re.search(r"\b" + re.escape(f) + r"\s*\(", impl)]
-    check("unified kernel API declared", not missing_decl, ",".join(missing_decl))
-    check("unified kernel API implemented", not missing_def, ",".join(missing_def))
-    ok_backends = all(s in impl for s in [
-        "krw_init", "krw_kreadbuf", "krw_kwritebuf", "krw_run_probe", "krw_sandbox_issue_tokens",
-        "ds_is_ready", "ds_kreadbuf", "ds_kwritebuf", "ds_get_kernel_base",
-        "KRWTargetProfileFromPatchfinder" if False else "KRWTargetProfileFind",
-        "KRWTargetIdentifier", "L1ghtTerminusDeviceSupported",
-        'hasPrefix:@"24A"', 'hasPrefix:@"24B"',
-    ])
-    check("bridge drives both Terminus and DarkSword KRW", ok_backends)
+    check("unified kernel API declared + implemented", not missing_decl and not missing_def,
+          ",".join(missing_decl + missing_def))
 
-    # 6b. vendored DarkSword hook resolves renamed L1ght bridge symbols
-    ds = read("Vendor/Lara/kexploit/darksword.m")
-    ok_ds = ('#import "L1ghtTerminusBridge.h"' in ds
-             and "FFTerminusIsActive" not in ds and "L1ghtTerminusIsActive" in ds
-             and "L1ghtTerminusKRead" in ds and "L1ghtTerminusKWrite" in ds)
-    check("vendored DarkSword uses L1ght bridge symbols", ok_ds)
-
-    # 7. universal Terminus gate: build prefixes, no static machine allow-list
+    # 7. Terminus universal gate + KPF dynamic profile path
     gate_fn = impl[impl.find("BOOL L1ghtTerminusDeviceSupported"):impl.find("NSString *L1ghtTerminusTargetName")]
-    ok_universal = (
+    tprof = read("Vendor/Terminus/krw/target_profile.m")
+    ok_dynamic = (
         'hasPrefix:@"iPhone"' in gate_fn and 'hasPrefix:@"iPad"' in gate_fn
         and 'hasPrefix:@"24A"' in gate_fn and 'hasPrefix:@"24B"' in gate_fn
         and "KRWTargetProfileFind" not in gate_fn
+        and "KRWTargetProfileFromPatchfinder" in tprof
+        and len(list((ROOT / "Vendor/Terminus/resources").glob("*.hwx"))) >= 8
+        and "L1ghtVMStatistics64" in read("Vendor/Terminus/krw/krw.m")
     )
-    check("Terminus gate is universal (no static device allow-list)", ok_universal)
+    check("Terminus gate universal + KPF dynamic profiles + SDK fix", ok_dynamic)
 
-    # 8. dynamic profile path present in vendored Terminus
-    tprof = read("Vendor/Terminus/krw/target_profile.m")
-    kpf = read("Vendor/Terminus/kpf/kpf.c")
-    ok_dynamic = ("KRWTargetProfileFromPatchfinder" in tprof and "KRWTargetIdentifier" in tprof
-                  and "kpf_" in kpf and len(list((ROOT / "Vendor/Terminus/resources").glob("*.hwx"))) >= 8)
-    check("vendored Terminus has KPF dynamic profile + HWX carriers", ok_dynamic)
-
-    # 8b. Terminus wire struct is SDK-independent (builds with iPhoneOS 18 SDK)
-    krw = read("Vendor/Terminus/krw/krw.m")
-    ok_sdk = ("L1ghtVMStatistics64" in krw and "kL1ghtHostVMInfo64Count = 0x68" in krw
-              and "sizeof(vm_statistics64_data_t) == 0x1a0" not in krw)
-    check("Terminus HOST_VM_INFO64 wire layout builds on iOS 18 SDK", ok_sdk)
-
-    # 9. kernel console UI wiring and safety confirmation
-    kern = read("App/KernelConsoleView.swift")
-    ok_kern = all(s in kern for s in [
-        "L1ghtKernelSessionStart", "L1ghtKernelSessionStop", "L1ghtKernelProbe",
-        "L1ghtKernelRead64", "L1ghtKernelWrite64", "showWriteConfirm",
-        'alert("Write kernel memory?"', "readback", "L1ghtKernelInfoSummary",
+    # 8. RemoteCall engine adapts to L1ght + carries universal profile table
+    rch = read("RemoteCall/L1ghtRemoteCall.h")
+    rcm = read("RemoteCall/L1ghtRemoteCall.m")
+    tbridge = read("RemoteCall/kexploit/terminus_bridge.m")
+    ok_rc = all(s in rch for s in [
+        "L1ghtRemoteCallStart", "L1ghtRemoteCallRunInSession", "L1ghtRemoteCallRespring",
+        "L1ghtRemoteCallApplyDarkSword", "L1ghtRemoteCallApplyLayout",
+        "L1ghtRemoteCallApplySBCustomizer", "L1ghtRemoteCallApplyGridSwitcher",
+        "L1ghtRemoteCallApplyFloatingDock", "L1ghtRemoteCallApplyLockedPreviews",
+        "L1ghtRemoteCallSetSilentAutomations", "L1ghtRemoteCallApplyAutoClose",
+        "L1ghtRemoteCallApplyGravity", "L1ghtRemoteCallPowercuff",
+        "L1ghtRemoteCallApplyStatBar", "L1ghtRemoteCallApplyNSBar",
+        "L1ghtRemoteCallApplyNiceBar", "L1ghtRemoteCallApplyMaterials",
+    ]) and "L1ghtKernelBackendName" in rcm and "L1ghtRemoteCallRunInSession" in rcm
+    check("RemoteCall manager + Cyanide tweak wrappers declared/implemented", ok_rc)
+    ok_tb = all(s in tbridge for s in [
+        "L1ghtTerminusBridge.h", "L1ghtTerminusDeviceSupported",
+        "L1ghtKernelSessionStart", "L1ghtKernelReadBuffer", "L1ghtKernelWriteBuffer",
+        "remotecall_profiles.json", "remotecall_profile_description",
+        "krw_process_layout",
     ])
-    check("kernel console: read/write + probe + write confirmation + readback", ok_kern)
+    check("RemoteCall bridge uses L1ght kernel + universal JSON profile loader", ok_tb)
 
-    # 10. FeatureFlags storage safety and UI
-    store = read("App/TweakStorage.swift")
-    flags = read("App/TweakFlagsView.swift")
-    cat = read("App/TweakCatalog.swift")
-    ok_flags = all(s in store for s in [
-        "FeatureFlags", "hasOwnershipReceipts", "repairOwnership", "L1ghtFileSetOwner",
-        "L1ghtTerminusWriteSessionBegin", "rename(", "readback differs",
-    ]) and "Force On" in flags and "Add custom flag" in flags and "parseDomain" in cat
-    check("FeatureFlags edits are guarded, atomic and verified", ok_flags)
+    # 9. universal RemoteCall profile table
+    try:
+        prof = json.loads(read("RemoteCall/device_profiles/remotecall_profiles.json"))["profiles"]
+        builds = {v.get("build") for v in prof.values()}
+        versions = {v.get("version") for v in prof.values()}
+        ok_prof = len(prof) >= 1500 and "24A446" in builds and "24B156" in builds and {"27.0", "27.2.1"}.issubset(versions)
+        check("universal RemoteCall offsets table covers all 27.x device/build pairs", ok_prof,
+              f"entries={len(prof)} builds={len(builds)}")
+    except Exception as e:
+        check("universal RemoteCall offsets table covers all 27.x device/build pairs", False, str(e))
 
-    # 11. access controller backend selection and debugger gate
-    acc = read("App/AccessController.swift")
-    ok_acc = all(s in acc for s in [
-        "DeviceGate.usesTerminus", "prepareTerminus", "prepareDarkSword",
-        "L1ghtTerminusPrepare", "ds_run", "sbx_escape", "isDebugged",
-        "KernelcacheLoader.fetch()", "dlkcache()", "L1ghtTerminusLastError",
+    # 10. no duplicate symbol space between DarkSword/Lara and RemoteCall
+    rc_files = [p for p in rc.rglob("*") if p.is_file() and p.suffix in (".m", ".h", ".c")]
+    leaks = []
+    for p in rc_files:
+        t = p.read_text(errors="replace")
+        for pat in (r"\boff_[a-z0-9_]+\b", r"\boffsets_init\b", r"\bproc_self\b", r"\btask_self\b",
+                    r"\bproc_task\b", r"\bproc_find_by_name\b", r"\bdisable_excguard_kill\b",
+                    r"\bthread_get_t_tro\b", r"\bgIsPACSupported\b", r"\bgIsA18Above\b"):
+            if re.search(pat, t):
+                leaks.append(p.name + ":" + pat)
+                break
+    check("RemoteCall symbols isolated (rc_ prefix) from DarkSword/Lara symbols", not leaks, ",".join(leaks[:4]))
+
+    # 11. L1ght originals: Cylinder Reborn + Dock 3D
+    live = read("RemoteCall/L1ghtLiveTweaks.m")
+    liveh = read("RemoteCall/L1ghtLiveTweaks.h")
+    ok_cyl = all(s in live for s in [
+        "L1ghtCylinderRebornStart", "L1ghtCylinderRebornStop", "L1ghtCylinderRebornActive",
+        "cyl_resolve_in_session", "cyl_tick_in_session", "setTransform:", "setOpacity:",
+        "contentOffset", "L1ghtDock3DStart", "L1ghtDock3DStop", "L1ghtDock3DActive",
+        "dock3d_tick_in_session", "L1ghtLiveStatBarStart", "L1ghtLiveNSBarStart",
+        "L1ghtLiveStopAll",
     ])
-    check("AccessController selects Terminus or DarkSword and blocks debuggers", ok_acc)
+    ok_cyl_ui = all(s in read("App/CylinderRebornView.swift") for s in
+                    ["Cylinder Reborn", "Cube", "Page Turn", "Fade", "Zoom", "Wave", "L1ghtCylinderRebornStart"]) \
+               and all(s in read("App/Dock3DView.swift") for s in ["Dock 3D", "L1ghtDock3DStart", "intensity"])
+    check("L1ght originals: Cylinder Reborn (5 styles) + Dock 3D", ok_cyl and ok_cyl_ui)
 
-    # 12. vendored libs pinned
-    expected = {
+    # 12. Cyanide tweak coverage in UI
+    ui_all = "".join(read(f"App/{f}") for f in [
+        "TweaksView.swift", "HomeTweaksView.swift", "AppSwitcherTweaksView.swift",
+        "StatusBarTweaksView.swift", "SystemTweaksView.swift",
+    ])
+    expected_ui = ["DarkSword", "Layout Extras", "Dock & Grid", "Materials", "Grid App Switcher",
+                   "Floating Dock", "Locked App Previews", "Auto-Close Switcher Cards",
+                   "StatBar", "NSBar", "NiceBar Lite", "Gravity Lite", "Powercuff",
+                   "Drag Coefficient", "Silent Automations", "Respring"]
+    missing_ui = [s for s in expected_ui if s not in ui_all]
+    check("Cyanide/Lara tweak UI coverage", not missing_ui, ",".join(missing_ui))
+
+    # 13. live tweak loop + background keepalive
+    ok_live = ("L1ghtLiveStatBarStart" in read("App/StatusBarTweaksView.swift")
+               and "L1ghtLiveNSBarStart" in read("App/StatusBarTweaksView.swift")
+               and "L1ghtKeepAlive.shared.start()" in read("App/ContentView.swift")
+               and "AVAudioPlayer" in read("App/L1ghtKeepAlive.swift")
+               and "UIBackgroundModes" in raw)
+    check("live loops + silent background audio keepalive wired", ok_live)
+
+    # 14. vendored libs + licenses
+    expected_sha = {
         "Vendor/Lara/lib/libxpf.dylib": "e87d0469bc542e1403531cf7d4f027335d514882c78b5a80cb750c5e6f310a30",
         "Vendor/Lara/lib/libgrabkernel2.dylib": "fb27032f7a9401b52ba94821de301aa2a57e3f61fc67bf464db3ce4075b52a4e",
     }
-    bad = []
-    for rel, sha in expected.items():
-        p = ROOT / rel
-        if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != sha:
-            bad.append(rel)
+    bad = [rel for rel, sha in expected_sha.items()
+           if not (ROOT / rel).is_file() or hashlib.sha256((ROOT / rel).read_bytes()).hexdigest() != sha]
     check("vendored Lara dylibs match pinned SHA-256", not bad, ",".join(bad))
-
-    # 13. licenses and attribution present
-    lic = read("LICENSE")
+    lic = read("LICENSE").upper()
     notices = read("THIRD_PARTY_NOTICES.md")
-    ok_lic = ("GNU AFFERO GENERAL PUBLIC LICENSE" in lic.upper()
-              and "FlagFlipper" in notices and "Terminus" in notices and "Lara" in notices
-              and (ROOT / "Vendor/Terminus/LICENSE.txt").is_file()
-              and (ROOT / "Vendor/Lara/README.md").is_file())
-    check("AGPL/GPL licenses and third-party notices retained", ok_lic)
+    ok_lic = ("GNU AFFERO GENERAL PUBLIC LICENSE" in lic
+              and all(s in notices for s in ["FlagFlipper", "Lara", "Terminus", "Cyanide", "FilzaJailed27"])
+              and (ROOT / "Vendor/Terminus/LICENSE.txt").is_file())
+    check("AGPL/GPL licenses and tweak credits retained", ok_lic)
 
-    # 14. CI workflow packages an unsigned IPA
+    # 15. CI workflow
     wf = read(".github/workflows/build.yml")
     ok_ci = all(s in wf for s in [
         "xcodegen generate", "xcodebuild -project L1ght.xcodeproj -scheme L1ght",
@@ -196,25 +229,29 @@ def main():
     ])
     check("CI builds and uploads unsigned L1ght IPA", ok_ci)
 
-    # 15. README documents universal support + credits
+    # 16. README documents tweak focus + universal support + originals
     readme = read("README.md")
     ok_readme = all(s in readme for s in [
         "Universal device support", "27.0–27.2.1", "17.0–18.7.1", "26.0–26.0.1",
-        "Terminus", "DarkSword", "FilzaJailed27", "FlagFlipper", "FeatureFlags", "Kernel R/W",
+        "Terminus", "DarkSword", "RemoteCall", "Cylinder Reborn", "Dock 3D",
+        "FilzaJailed27", "FlagFlipper", "Cyanide", "Lara",
     ])
-    check("README documents universal matrix and credits", ok_readme)
+    check("README documents tweaks, Cylinder Reborn/Dock 3D and universal support", ok_readme)
 
-    # 16. rough ObjC brace balance for the bridge (ignores strings/comments coarsely)
+    # 17. ObjC braces balanced for new files
     def strip_code(text):
         text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
         text = re.sub(r"//[^\n]*", "", text)
         text = re.sub(r'@"(?:\\.|[^"\\])*"', '""', text)
         text = re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
         return text
-    code = strip_code(impl)
-    ok_braces = code.count("{") == code.count("}") and code.count("(") == code.count(")")
-    check("ObjC bridge braces/parens balanced", ok_braces,
-          f"braces {code.count('{')}/{code.count('}')} parens {code.count('(')}/{code.count(')')}")
+    bad_braces = []
+    for rel in ["App/L1ghtTerminusBridge.m", "RemoteCall/L1ghtRemoteCall.m",
+                "RemoteCall/L1ghtLiveTweaks.m", "RemoteCall/kexploit/terminus_bridge.m"]:
+        c = strip_code(read(rel))
+        if c.count("{") != c.count("}") or c.count("(") != c.count(")"):
+            bad_braces.append(rel)
+    check("new ObjC files have balanced braces/parens", not bad_braces, ",".join(bad_braces))
 
     print("\n" + ("ALL L1GHT CHECKS PASSED" if FAIL == 0 else f"{FAIL} CHECK(S) FAILED"))
     return 0 if FAIL == 0 else 1

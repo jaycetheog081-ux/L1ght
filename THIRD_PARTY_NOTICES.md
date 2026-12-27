@@ -2,17 +2,18 @@
 
 L1ght is licensed under the GNU Affero General Public License v3.0 (see
 `LICENSE`). It builds on the following research projects; their license files
-and notices are retained in `Vendor/`.
+and notices are retained in `Vendor/` and `RemoteCall/`.
 
-## FlagFlipper
+## Cyanide
 
-- Source: https://github.com/RomashkaTea/ios-flagflipper
+- Source: https://github.com/kolbicz/Cyanide (Penumbra snapshot used as
+  reference: https://github.com/soci-art/penumbra)
 - License: AGPL-3.0
-- Used for: the guarded FeatureFlags storage/update flow (`TweakCatalog`,
-  `TweakStorage`, `TweakStore`), the universal device gate, the Terminus
-  bridge structure, and the vendored access layout. L1ght renames the app
-  layer, adds the unified Terminus/DarkSword kernel R/W console and the
-  L1ght home/log UI.
+- Used for: the TaskRop RemoteCall engine, universal device-profile layout,
+  and the tweak implementations under `RemoteCall/tweaks/` (DarkSword patches,
+  SBCustomizer, Layout Extras, StatBar, NSBar, NiceBar Lite, Gravity Lite,
+  Powercuff, Floating Dock, Locked Previews, Silent Automations, Auto-Close
+  Switcher Cards, App Switcher Grid, SpringBoard Materials, Respring).
 
 ## Lara / DarkSword
 
@@ -20,7 +21,15 @@ and notices are retained in `Vendor/`.
   `879e3fae0822776d1f75f91d9f2d1aee505f339e`)
 - License: AGPL-3.0
 - Vendored under `Vendor/Lara/` with `libxpf.dylib` and `libgrabkernel2.dylib`
-  as described in `Vendor/Lara/README.md`.
+  as described in `Vendor/Lara/README.md`. L1ght adds the universal device
+  gate and uses Lara's DarkSword path for iOS 17–26 access.
+
+## FlagFlipper
+
+- Source: https://github.com/RomashkaTea/ios-flagflipper
+- License: AGPL-3.0
+- Used for: the universal device-gate pattern, the Terminus bridge structure
+  and the vendored Terminus layout.
 
 ## Terminus
 
@@ -39,4 +48,5 @@ and notices are retained in `Vendor/`.
 ## Credits
 
 BreadJS, Ascend, GK1899 (ElNino), 34306 (FilzaJailed27), rooootdev (Lara),
-opa334 (XPF/krw), wh1te4ever (darksword-kexploit-fun), and the Terminus team.
+kolbicz and seo (Cyanide), the Terminus team, opa334 (XPF/krw),
+wh1te4ever (darksword-kexploit-fun), and RomashkaTea (FlagFlipper).
