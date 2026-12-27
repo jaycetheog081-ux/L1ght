@@ -15,7 +15,7 @@
 #import "../kexploit/offsets.h"
 #import "../kexploit/kexploit_opa334.h"
 #import "../kexploit/terminus_bridge.h"
-#import "../terminus/sources/krw/terminus_krw.h"
+#import "../kexploit/terminus_krw.h"
 
 // xnu-10002.81.5/osfmk/kern/ast.h
 #define AST_GUARD               0x1000

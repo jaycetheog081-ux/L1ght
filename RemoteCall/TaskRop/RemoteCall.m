@@ -33,7 +33,7 @@
 #import "../kexploit/kexploit_opa334.h"
 #import "../kexploit/ksafe.h"
 #import "../kexploit/terminus_bridge.h"
-#import "../terminus/sources/krw/terminus_krw.h"
+#import "../kexploit/terminus_krw.h"
 #import "../kexploit/krw.h"
 #import "../kexploit/offsets.h"
 #import "../kexploit/kutils.h"
