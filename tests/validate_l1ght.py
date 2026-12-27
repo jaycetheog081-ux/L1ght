@@ -132,6 +132,12 @@ def main():
                   and "kpf_" in kpf and len(list((ROOT / "Vendor/Terminus/resources").glob("*.hwx"))) >= 8)
     check("vendored Terminus has KPF dynamic profile + HWX carriers", ok_dynamic)
 
+    # 8b. Terminus wire struct is SDK-independent (builds with iPhoneOS 18 SDK)
+    krw = read("Vendor/Terminus/krw/krw.m")
+    ok_sdk = ("L1ghtVMStatistics64" in krw and "kL1ghtHostVMInfo64Count = 0x68" in krw
+              and "sizeof(vm_statistics64_data_t) == 0x1a0" not in krw)
+    check("Terminus HOST_VM_INFO64 wire layout builds on iOS 18 SDK", ok_sdk)
+
     # 9. kernel console UI wiring and safety confirmation
     kern = read("App/KernelConsoleView.swift")
     ok_kern = all(s in kern for s in [

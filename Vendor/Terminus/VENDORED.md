@@ -26,6 +26,12 @@ Contents:
 - `LICENSE.txt` — GNU General Public License v3.0 with Terminus exceptions
 - `README.md` — upstream Terminus readme
 
+L1ght adds one local build fix to the vendored engine: `krw.m` uses a local
+`L1ghtVMStatistics64` wire buffer (0x68 uint32 words = 0x1a0 bytes) instead of
+the SDK's `vm_statistics64_data_t` / `HOST_VM_INFO64_COUNT`, so it builds with
+Xcode 16's iPhoneOS 18 SDK while still requesting the iOS 27 kernel's 104-word
+HOST_VM_INFO64 layout.
+
 Terminus is licensed under GPL-3.0 with exceptions. FlagFlipper is AGPL-3.0;
 GPLv3 section 13 permits combining these works. Upstream credits and license
 texts are retained here and in the repository root.
