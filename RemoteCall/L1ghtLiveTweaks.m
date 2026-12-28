@@ -68,17 +68,13 @@ static _Atomic int gStatLabels;
 static _Atomic int gStatNetOnly;
 static _Atomic int gNSBarPosition;
 
-static void live_make_timer(dispatch_source_t *slot, uint64_t intervalNs, dispatch_block_t handler) {
-    if (*slot) {
-        dispatch_source_cancel(*slot);
-        *slot = nil;
-    }
+static dispatch_source_t live_make_timer(uint64_t intervalNs, dispatch_block_t handler) {
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                      dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0), intervalNs, intervalNs / 4);
     dispatch_source_set_event_handler(timer, handler);
-    *slot = timer;
     dispatch_resume(timer);
+    return timer;
 }
 
 BOOL L1ghtLiveStatBarStart(BOOL celsius, BOOL showNet, BOOL showCPU,
@@ -92,7 +88,7 @@ BOOL L1ghtLiveStatBarStart(BOOL celsius, BOOL showNet, BOOL showCPU,
     BOOL ok = L1ghtRemoteCallApplyStatBar(celsius, showNet, showCPU, showLabels, networkOnly);
     if (!ok) return NO;
     atomic_store(&gStatActive, true);
-    live_make_timer(&gStatTimer, NSEC_PER_SEC, ^{
+    gStatTimer = live_make_timer(NSEC_PER_SEC, ^{
         if (!atomic_load(&gStatActive)) return;
         (void)L1ghtRemoteCallApplyStatBar(atomic_load(&gStatCelsius) != 0,
                                           atomic_load(&gStatNet) != 0,
@@ -122,7 +118,7 @@ BOOL L1ghtLiveNSBarStart(NSInteger position) {
     BOOL ok = L1ghtRemoteCallApplyNSBar(position);
     if (!ok) return NO;
     atomic_store(&gNSBarActive, true);
-    live_make_timer(&gNSBarTimer, NSEC_PER_SEC, ^{
+    gNSBarTimer = live_make_timer(NSEC_PER_SEC, ^{
         if (!atomic_load(&gNSBarActive)) return;
         (void)L1ghtRemoteCallApplyNSBar(atomic_load(&gNSBarPosition));
     });
@@ -177,10 +173,10 @@ static void cyl_identity(LiveTransform3D *t) {
 static void cyl_apply_transform(uint64_t layer, const LiveTransform3D *t, double opacity) {
     if (!r_is_objc_ptr(layer)) return;
     r_msg2_main_raw(layer, "setTransform:", t, sizeof(*t),
-                    NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+                    NULL, 0, NULL, 0, NULL, 0);
     float op = (float)opacity;
     r_msg2_main_raw(layer, "setOpacity:", &op, sizeof(op),
-                    NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+                    NULL, 0, NULL, 0, NULL, 0);
 }
 
 static void cyl_restore_layers_in_session(void) {
@@ -406,7 +402,7 @@ BOOL L1ghtCylinderRebornStart(NSInteger style) {
         atomic_store(&gCylActive, false);
         return NO;
     }
-    live_make_timer(&gCylTimer, NSEC_PER_SEC / 20, ^{
+    gCylTimer = live_make_timer(NSEC_PER_SEC / 20, ^{
         if (!atomic_load(&gCylActive)) return;
         (void)L1ghtRemoteCallRunInSession(^BOOL{
             return cyl_tick_in_session();
@@ -480,7 +476,7 @@ static bool dock3d_tick_in_session(void) {
     t.m[11] = -1.0 / 800.0;
     t.m[13] = -6.0 * intensity;
     r_msg2_main_raw(gDock3DLayer, "setTransform:", &t, sizeof(t),
-                    NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+                    NULL, 0, NULL, 0, NULL, 0);
     return true;
 }
 
@@ -497,7 +493,7 @@ BOOL L1ghtDock3DStart(double intensity) {
         atomic_store(&gDock3DActive, false);
         return NO;
     }
-    live_make_timer(&gDock3DTimer, NSEC_PER_SEC / 2, ^{
+    gDock3DTimer = live_make_timer(NSEC_PER_SEC / 2, ^{
         if (!atomic_load(&gDock3DActive)) return;
         (void)L1ghtRemoteCallRunInSession(^BOOL{
             return dock3d_tick_in_session();
@@ -519,9 +515,9 @@ void L1ghtDock3DStop(void) {
         (void)L1ghtRemoteCallRunInSession(^BOOL{
             if (r_is_objc_ptr(gDock3DLayer)) {
                 r_msg2_main_raw(gDock3DLayer, "setTransform:", &ident, sizeof(ident),
-                                NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+                                NULL, 0, NULL, 0, NULL, 0);
                 r_msg2_main_raw(gDock3DLayer, "setOpacity:", &op, sizeof(op),
-                                NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+                                NULL, 0, NULL, 0, NULL, 0);
             }
             return YES;
         });
