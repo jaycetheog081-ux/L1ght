@@ -481,10 +481,10 @@ BOOL L1ghtRemoteCallApplyNiceBar(NSString *text, NSInteger slot, BOOL celsius) {
         config.celsius = celsius;
         config.updateMask = 0;
         const char *cstr = text.length ? text.UTF8String : "";
-        if (slot < 0 || slot >= NiceBarLiteSlotCount) slot = 0;
+        NSInteger useSlot = (slot < 0 || slot >= NiceBarLiteSlotCount) ? 0 : slot;
         if (cstr && cstr[0]) {
-            config.slots[slot].kind = NiceBarLiteContentCustomText;
-            config.slots[slot].customText = cstr;
+            config.slots[useSlot].kind = NiceBarLiteContentCustomText;
+            config.slots[useSlot].customText = cstr;
         }
         return nicebarlite_apply_in_session(config);
     });
