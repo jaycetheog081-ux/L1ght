@@ -2,7 +2,7 @@
 #import "L1ghtTerminusBridge.h"
 #import "TaskRop/RemoteCall.h"
 #import "TaskRop/Exception.h"
-#import "kexploit/offsets.h"
+#import "kexploit/rc_offsets.h"
 #import "kexploit/kutils.h"
 #import "kexploit/terminus_bridge.h"
 #import "tweaks/remote_objc.h"
