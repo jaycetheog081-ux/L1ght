@@ -35,7 +35,7 @@
 #import "../kexploit/terminus_bridge.h"
 #import "../kexploit/terminus_krw.h"
 #import "../kexploit/krw.h"
-#import "../kexploit/offsets.h"
+#import "../kexploit/rc_offsets.h"
 #import "../kexploit/kutils.h"
 // kutils.m exports rc_task_get_ipc_port_object() (ipc_entry.ie_object) but does not
 // declare it in kutils.h; the exception-action port pointer is the ipc_port

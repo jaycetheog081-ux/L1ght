@@ -12,7 +12,7 @@
 #import "../kexploit/kutils.h"
 #import "../kexploit/krw.h"
 #import "../kexploit/ksafe.h"
-#import "../kexploit/offsets.h"
+#import "../kexploit/rc_offsets.h"
 #import "../kexploit/kexploit_opa334.h"
 #import "../kexploit/terminus_bridge.h"
 #import "../kexploit/terminus_krw.h"
