@@ -184,10 +184,10 @@ static void cyl_apply_transform(uint64_t layer, const LiveTransform3D *t, double
 }
 
 static void cyl_restore_layers_in_session(void) {
-    LiveTransform3D id;
-    cyl_identity(&id);
+    LiveTransform3D ident;
+    cyl_identity(&ident);
     for (int i = 0; i < gCylPageCount && i < 32; i++) {
-        cyl_apply_transform(gCylLayers[i], &id, 1.0);
+        cyl_apply_transform(gCylLayers[i], &ident, 1.0);
     }
 }
 
@@ -513,12 +513,12 @@ void L1ghtDock3DStop(void) {
         gDock3DTimer = nil;
     }
     if (L1ghtRemoteCallIsReady() && r_is_objc_ptr(gDock3DLayer)) {
-        LiveTransform3D id;
-        cyl_identity(&id);
+        LiveTransform3D ident;
+        cyl_identity(&ident);
         float op = 1.0f;
         (void)L1ghtRemoteCallRunInSession(^BOOL{
             if (r_is_objc_ptr(gDock3DLayer)) {
-                r_msg2_main_raw(gDock3DLayer, "setTransform:", &id, sizeof(id),
+                r_msg2_main_raw(gDock3DLayer, "setTransform:", &ident, sizeof(ident),
                                 NULL, 0, NULL, 0, NULL, 0, NULL, 0);
                 r_msg2_main_raw(gDock3DLayer, "setOpacity:", &op, sizeof(op),
                                 NULL, 0, NULL, 0, NULL, 0, NULL, 0);
