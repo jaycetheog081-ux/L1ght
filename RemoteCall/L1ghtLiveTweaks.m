@@ -642,11 +642,11 @@ static bool goose_resolve_in_session(void) {
                                                              NULL, 0, NULL, 0, NULL, 0) : 0;
     if (!r_is_objc_ptr(goose)) return false;
     uint64_t emoji = goose_nsstring("\xF0\x9F\xAA\xBF");
-    if (emoji) r_msg2_main(goose, "setText:", emoji, 0, 0, 0, 0);
+    if (emoji) r_msg2_main(goose, "setText:", emoji, 0, 0, 0);
     double gooseFontSize = 54.0;
     uint64_t font = r_msg2_main_raw(r_class("UIFont"), "systemFontOfSize:", &gooseFontSize, sizeof(gooseFontSize),
                                     NULL, 0, NULL, 0, NULL, 0);
-    if (r_is_objc_ptr(font)) r_msg2_main(goose, "setFont:", font, 0, 0, 0, 0);
+    if (r_is_objc_ptr(font)) r_msg2_main(goose, "setFont:", font, 0, 0, 0);
     if (r_is_objc_ptr(clear)) r_msg2_main(goose, "setBackgroundColor:", clear, 0, 0, 0);
     r_msg2_main(goose, "setTextAlignment:", 1, 0, 0, 0);
     r_msg2_main(goose, "setUserInteractionEnabled:", 0, 0, 0, 0);
@@ -659,15 +659,15 @@ static bool goose_resolve_in_session(void) {
     if (r_is_objc_ptr(bubble)) {
         const char *honkTexts[4] = { "HONK!", "honk honk", "quack!", "goose!" };
         for (int i = 0; i < 4; i++) gGooseHonks[i] = goose_nsstring(honkTexts[i]);
-        if (gGooseHonks[0]) r_msg2_main(bubble, "setText:", gGooseHonks[0], 0, 0, 0, 0);
+        if (gGooseHonks[0]) r_msg2_main(bubble, "setText:", gGooseHonks[0], 0, 0, 0);
         double fs = 15.0;
         uint64_t bfont = r_msg2_main_raw(r_class("UIFont"), "boldSystemFontOfSize:", &fs, sizeof(fs),
                                          NULL, 0, NULL, 0, NULL, 0);
-        if (r_is_objc_ptr(bfont)) r_msg2_main(bubble, "setFont:", bfont, 0, 0, 0, 0);
+        if (r_is_objc_ptr(bfont)) r_msg2_main(bubble, "setFont:", bfont, 0, 0, 0);
         uint64_t black = r_msg2_main(r_class("UIColor"), "blackColor", 0, 0, 0, 0);
         uint64_t white = r_msg2_main(r_class("UIColor"), "whiteColor", 0, 0, 0, 0);
-        if (r_is_objc_ptr(black)) r_msg2_main(bubble, "setTextColor:", black, 0, 0, 0, 0);
-        if (r_is_objc_ptr(white)) r_msg2_main(bubble, "setBackgroundColor:", white, 0, 0, 0, 0);
+        if (r_is_objc_ptr(black)) r_msg2_main(bubble, "setTextColor:", black, 0, 0, 0);
+        if (r_is_objc_ptr(white)) r_msg2_main(bubble, "setBackgroundColor:", white, 0, 0, 0);
         r_msg2_main(bubble, "setTextAlignment:", 1, 0, 0, 0);
         r_msg2_main(bubble, "setNumberOfLines:", 1, 0, 0, 0);
         r_msg2_main(bubble, "setUserInteractionEnabled:", 0, 0, 0, 0);
@@ -722,9 +722,9 @@ static bool goose_tick_in_session(void) {
             gGooseHonking = show;
             if (show) {
                 int idx = (int)(arc4random_uniform(4));
-                if (gGooseHonks[idx]) r_msg2_main(gGooseBubble, "setText:", gGooseHonks[idx], 0, 0, 0, 0);
+                if (gGooseHonks[idx]) r_msg2_main(gGooseBubble, "setText:", gGooseHonks[idx], 0, 0, 0);
             }
-            r_msg2_main(gGooseBubble, "setHidden:", show ? 0 : 1, 0, 0, 0, 0);
+            r_msg2_main(gGooseBubble, "setHidden:", show ? 0 : 1, 0, 0, 0);
         }
     }
     return true;
