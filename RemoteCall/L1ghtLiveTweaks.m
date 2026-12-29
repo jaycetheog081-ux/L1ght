@@ -13,6 +13,7 @@
 #import <stdatomic.h>
 #import <stdio.h>
 #import <string.h>
+#import <stdlib.h>
 #import <unistd.h>
 
 #pragma mark - Shared helpers

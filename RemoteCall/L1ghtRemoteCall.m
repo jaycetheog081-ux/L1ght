@@ -237,7 +237,7 @@ static BOOL RCRunFastLocked(BOOL (^body)(void)) {
         // cache. Keep it open only while a RemoteCall operation is using KRW,
         // then restore the kernel cache so SpringBoard/memory-pressure code
         // never observes our read window.
-        BOOL fast = (L1ghtKernelFastIOBegin() == KRWStatusOK);
+        BOOL fast = (L1ghtKernelFastIOBegin() == 0);
         BOOL ok = body();
         if (fast) L1ghtKernelFastIOEnd();
         return ok;
