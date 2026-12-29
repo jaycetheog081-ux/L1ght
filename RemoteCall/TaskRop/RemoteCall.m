@@ -2099,6 +2099,646 @@ static bool rc_write_tro_slot(uint64_t slot, uint64_t dummyTro, uint64_t targetT
         !rc_quiesce_transport("post-tro-slot", 4000)) return false;
     return true;
 }
+// ---- Round 57: tro-dance mutex owner / wakeup ------------------------------
+// The dance parks the helper inside thread_set_exception_ports on the DUMMY
+// thread's lck_mtx: thread_mtx_lock(thread) waits for the owner stored in
+// thread->mutex.lck_mtx.data. xnu (osfmk/kern/lock_mtx.c) puts that waiter on
+// the mutex turnstile (waitq_assert_wait64(..., THREAD_UNINT)) with
+// ts_inheritor = the owner thread, and it is ONLY woken by
+// lck_mtx_unlock_wakeup() -> waitq_wakeup64_one() from an unlock of the SAME
+// mutex by the inheritor thread. Clearing owner + setting LCK_MTX_NEEDS_WAKEUP
+// (0x40000000) by a raw KRW write is a LOST WAKEUP unless that unlock happens:
+// the helper stays asleep in THREAD_UNINT forever = the "tro-dance helper
+// WEDGED" state. Two consequences are handled here:
+//   a) the ctid we park must be the CURRENT thread's ctid (the thread that will
+//      do the release/unlock), not the stale init-thread ctid captured when the
+//      session started — otherwise the unlocking thread is not the inheritor
+//      and lck_mtx_lock_will_need_wakeup() drops NEEDS_WAKEUP (no wakeup);
+//   b) after the release write, nudge the mutex from this same thread
+//      (thread_get_state(dummy) takes and drops dummy->mutex in-kernel), which
+//      runs lck_mtx_unlock_wakeup -> waitq_wakeup64_one -> helper returns.
+// lck_mtx layout (xnu lock_mtx.h, !LCK_MTX_USE_ARCH): tsid:24|type:8|grp:32|
+// lck_mtx_state (owner:28|ilocked|spin_mode|needs_wakeup|profile + tails).
+// tsid != 0 proves a waiter is parked on the turnstile; with tsid == 0 we must
+// NOT set NEEDS_WAKEUP (an unlock would call turnstile_get_by_id(0)).
+static uint32_t rc_current_thread_ctid(void)
+{
+    uint32_t ctid = 0;
+    mach_port_t mp = mach_thread_self();
+    uint64_t addr = rc_task_get_ipc_port_kobject(rc_task_self(), mp);
+    mach_port_deallocate(mach_task_self_, mp);
+    if (is_kaddr_valid(addr) && rc_off_thread_ctid)
+        ctid = kread32(addr + rc_off_thread_ctid);
+    return ctid;
+}
+
+static uint32_t rc_dummy_mutex_tsid(void)
+{
+    if (!g_RC_dummyThreadAddr || !is_kaddr_valid(g_RC_dummyThreadAddr)) return 0;
+    if (rc_off_thread_mutex_lck_mtx_data < 8) return 0;
+    uint32_t w = kread32(g_RC_dummyThreadAddr + rc_off_thread_mutex_lck_mtx_data - 8);
+    return w & 0x00ffffffU;
+}
+
+// iOS 27 teardown: allow the exception-action clear TRO swap to proceed even
+// when the stop/gate flags are set (destroy may run while the gate is blocked).
+static __thread int t_rc_troswap_teardown = 0;
+// ---- Round 41: tro-dance helper liveness accounting -----------------------
+// The arming helper below is a suspended pthread whose PC is pointed at
+// thread_set_exception_ports and whose LR is pointed at an exit trampoline.
+// It is how we arm without entering the exception-ports MIG trap on a
+// "real" thread — but the helper ITSELF can wedge in-kernel (the 184716
+// ABBA: AMFI global entitlement lock vs runningboardd's task_policy_set
+// holding our task lock). Pre-41 it was fire-and-forget: nothing noticed
+// the helper never returned, remote_call_inflight_count() never counted it
+// (it counts guard begin/end ops only), and the process could exit with a
+// thread parked in-kernel — an un-reaped corpse that black-screens on
+// reopen (live 41). Now: every helper gets a slot, its exit trampoline
+// marks the slot before pthread_exit, the creator waits (bounded) for the
+// mark, and a helper that does not return latches the wedge flag — further
+// arms are refused (fail-closed) and the count is exported so the
+// suspend/exit drains (round 40) can wait on it and warn loudly.
+#define RC_HELPER_SLOTS 64
+typedef struct {
+    pthread_t thread;          // helper pthread (trampoline looks itself up)
+    volatile int exited;       // set by rc_helper_exit_trampoline
+    int in_use;
+    int counted;               // counted in g_rc_helper_unaccounted (wedge
+                               // declared) — a late exit must decrement once
+} RCHelperSlot;
+static RCHelperSlot g_rc_helpers[RC_HELPER_SLOTS];
+static pthread_mutex_t g_rc_helpers_mutex = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_rc_helper_unaccounted = 0;
+static _Atomic bool g_rc_helper_wedged_latch = false;
+
+int remote_call_helper_unaccounted_count(void)
+{
+    return atomic_load_explicit(&g_rc_helper_unaccounted, memory_order_acquire);
+}
+
+// Runs as the helper's LR target: thread_set_exception_ports "returns" here
+// with its kern_return_t in x0. Marks the slot, then exits for real.
+// Round 43 (REVOCABLE latch): live 44 showed the round-41 latch firing on a
+// FALSE positive — the helper was merely DELAYED through the backgrounding
+// transition (rbd's task_policy_set holding our task lock + our threads
+// deprioritized mid-transition) and exited ~hundreds of ms after the 500 ms
+// join gave up. Nothing monitored the slot after latching, so one transient
+// delay disabled Force Quit for the whole session. Now every trampoline
+// exit re-checks: if the latch is set and this exit leaves NO unexited
+// counted helper, the wedge was transient — revoke the latch and re-enable
+// arms. A true in-kernel wedge never reaches the trampoline, so safety is
+// unchanged.
+static void rc_helper_exit_trampoline(void *ret)
+{
+    pthread_t self = pthread_self();
+    bool revoke = false;
+    pthread_mutex_lock(&g_rc_helpers_mutex);
+    for (int i = 0; i < RC_HELPER_SLOTS; i++) {
+        if (g_rc_helpers[i].in_use && g_rc_helpers[i].thread == self) {
+            g_rc_helpers[i].exited = 1;
+            if (g_rc_helpers[i].counted) {
+                // Late exit AFTER a wedge declaration: hand the count back.
+                // (The slot itself is left allocated-but-exited; the creator
+                // may still be in its extended join reading ->exited — freeing
+                // here would race that read. Bounded leak, 64 slots.)
+                g_rc_helpers[i].counted = 0;
+                atomic_fetch_sub_explicit(&g_rc_helper_unaccounted, 1,
+                                          memory_order_acq_rel);
+            }
+            break;
+        }
+    }
+    if (atomic_load_explicit(&g_rc_helper_wedged_latch, memory_order_acquire)) {
+        bool anyUnexited = false;
+        for (int i = 0; i < RC_HELPER_SLOTS; i++) {
+            if (g_rc_helpers[i].in_use && !g_rc_helpers[i].exited) {
+                anyUnexited = true;
+                break;
+            }
+        }
+        // While the latch is set no NEW helpers can be created (arms are
+        // refused), so an unexited in-use slot here is a genuinely still-
+        // stuck helper — revoke only when none remain.
+        if (!anyUnexited) {
+            atomic_store_explicit(&g_rc_helper_wedged_latch, false,
+                                  memory_order_release);
+            revoke = true;
+        }
+    }
+    pthread_mutex_unlock(&g_rc_helpers_mutex);
+    if (revoke)
+        printf("[RC] tro-dance helper eventually exited — wedge was transient, "
+               "arms re-enabled\n");
+    pthread_exit(ret);
+}
+
+static RCHelperSlot *rc_helper_slot_alloc(pthread_t thread)
+{
+    RCHelperSlot *slot = NULL;
+    pthread_mutex_lock(&g_rc_helpers_mutex);
+    for (int i = 0; i < RC_HELPER_SLOTS; i++) {
+        if (!g_rc_helpers[i].in_use) {
+            g_rc_helpers[i].in_use = 1;
+            g_rc_helpers[i].exited = 0;
+            g_rc_helpers[i].counted = 0;
+            g_rc_helpers[i].thread = thread;
+            slot = &g_rc_helpers[i];
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_rc_helpers_mutex);
+    return slot;
+}
+
+static void rc_helper_slot_free(RCHelperSlot *slot)
+{
+    if (!slot) return;
+    pthread_mutex_lock(&g_rc_helpers_mutex);
+    slot->in_use = 0;
+    slot->thread = NULL;
+    slot->exited = 0;
+    pthread_mutex_unlock(&g_rc_helpers_mutex);
+}
+
+// Round 56: kernel-side liveness recheck for the wedge latch. The trampoline
+// revoke only fires if the helper's userspace exit runs; if the pthread has in
+// fact terminated without reaching it (or the trampoline raced), the latch
+// would otherwise disable every later hijack for the rest of the process.
+// pthread_kill(t, 0) == ESRCH proves the pthread is gone. The helper slot is
+// never joined/freed after a wedge, so the pthread_t handle stays valid for
+// this test. Returns true when the latch is now clear.
+static bool rc_helper_pthread_gone(pthread_t t)
+{
+    if (!t) return true;
+    return pthread_kill(t, 0) == ESRCH;
+}
+
+static bool rc_helper_wedge_latch_try_revoke(const char *where)
+{
+    if (!atomic_load_explicit(&g_rc_helper_wedged_latch, memory_order_acquire))
+        return true;
+    bool anyAlive = false;
+    pthread_mutex_lock(&g_rc_helpers_mutex);
+    for (int i = 0; i < RC_HELPER_SLOTS; i++) {
+        if (!g_rc_helpers[i].in_use || g_rc_helpers[i].exited) continue;
+        if (!rc_helper_pthread_gone(g_rc_helpers[i].thread)) { anyAlive = true; continue; }
+        g_rc_helpers[i].exited = 1;
+        if (g_rc_helpers[i].counted) {
+            g_rc_helpers[i].counted = 0;
+            atomic_fetch_sub_explicit(&g_rc_helper_unaccounted, 1,
+                                      memory_order_acq_rel);
+        }
+    }
+    if (!anyAlive)
+        atomic_store_explicit(&g_rc_helper_wedged_latch, false,
+                              memory_order_release);
+    pthread_mutex_unlock(&g_rc_helpers_mutex);
+    if (!anyAlive)
+        printf("[RemoteCall] [RC] tro-dance helper wedge latch REVOKED (%s): "
+               "the wedged helper pthread no longer exists — arms re-enabled\n",
+               where ?: "?");
+    return !anyAlive;
+}
+
+// User-visible latch notice (once per process): the latch is fail-closed and
+// nothing the UI can do will re-arm until the helper is gone — say so instead
+// of failing silently on every tool.
+static _Atomic int g_rc_wedge_notice_logged = 0;
+static void rc_helper_wedge_notice_once(void)
+{
+    if (atomic_exchange_explicit(&g_rc_wedge_notice_logged, 1,
+                                 memory_order_acq_rel) != 0) return;
+    log_user("[WARN] Penumbra cannot arm SpringBoard this session: an earlier "
+             "arm helper is stuck in the kernel. Restart Penumbra (force-quit "
+             "and reopen) to use the tools again.\n");
+}
+
+// ---- Round 43: arm preflight REMOVED ------------------------------------
+// Round 41 added a KRW preflight here that sampled OUR task's lock word at
+// task+0x00 before each arm (defer the candidate while a foreign agent —
+// runningboardd/PerfPowerServices task_policy_set — is camped on our task
+// lock; the 184716/080209/082220 ABBA class). REMOVED in round 43: the first
+// on-device run (live 44.log, iPhone17,2 / iOS 18.5 22F76) showed the word
+// NEVER reading 0 across 11+ preflight calls in three separate inits, so the
+// implausibility guard self-disabled it on EVERY init — dead code that still
+// burned ~300 ms per candidate inside the critical activation window. The
+// offset assumption is unverifiable on this build: offsets.m itself shows
+// the task header layout shifted between iOS 17 and 18 (rc_off_task_threads_
+// next 0x58 on 17.0-17.7 vs 0x50 on 18.0-18.7), and with no kernel symbol
+// table/KDK on-device the correct 22F76 offset or arm64e lck_mtx unlocked
+// encoding cannot be determined confidently. (The round-42 comment claiming
+// validation on 21D61/22F76 was never backed by an on-device run — live 44
+// is the first, and it falsifies the claim for 22F76.)
+// ABBA avoidance now rests on: the activation settle windows (rounds
+// 35/36/39), the stop/gate checks around every arm, the gate-aware wedge
+// declaration, and the revocable latch (round 43 A/B).
+
+bool set_exception_port_on_thread(mach_port_t exceptionPort, uint64_t currThread, bool useMigFilterBypass) {
+    // Round 41: fail-closed. A wedged helper is parked in-kernel holding
+    // whatever locks it died on (the AMFI/entitlement family) — arming
+    // ANOTHER helper into the same trap family is how one stuck thread
+    // becomes two.
+    if (atomic_load_explicit(&g_rc_helper_wedged_latch, memory_order_acquire))
+        (void)rc_helper_wedge_latch_try_revoke("arm");
+    if (atomic_load_explicit(&g_rc_helper_wedged_latch, memory_order_acquire)) {
+        printf("[RC] arming thread %#llx REFUSED — a tro-dance helper wedged "
+               "in-kernel earlier; fail-closed, no further arms this session\n",
+               currThread);
+        rc_helper_wedge_notice_once();
+        return false;
+    }
+    if (!excport_op_begin("thread arm")) {
+        printf("[RC] arming thread %#llx refused by lifecycle gate — clean "
+               "init/arming failure\n", currThread);
+        return false;
+    }
+    bool ok = set_exception_port_on_thread_gated(exceptionPort, currThread,
+                                                 useMigFilterBypass);
+    excport_op_end();
+    return ok;
+}
+
+static bool set_exception_port_on_thread_gated(mach_port_t exceptionPort, uint64_t currThread, bool useMigFilterBypass) {
+    bool success = false;
+    bool stopGateLandedInDance = false;   // round 43: gate-aware wedge declaration
+
+    void* thread_set_exception_ports_addr = dlsym(RTLD_DEFAULT, "thread_set_exception_ports");
+    void* pthread_exit_addr = dlsym(RTLD_DEFAULT, "pthread_exit");
+    if (!thread_set_exception_ports_addr || !pthread_exit_addr) {
+        printf("[%s:%d] missing thread_set_exception_ports/pthread_exit symbols\n",
+               __FUNCTION__, __LINE__);
+        return false;
+    }
+    if (!is_kaddr_valid(currThread)) {
+        printf("[%s:%d] invalid target thread %#llx\n",
+               __FUNCTION__, __LINE__, currThread);
+        return false;
+    }
+    if (!g_RC_dummyThreadMach || !is_kaddr_valid(g_RC_dummyThreadAddr)) {
+        printf("[%s:%d] dummy thread unavailable mach=0x%x addr=%#llx\n",
+               __FUNCTION__, __LINE__, g_RC_dummyThreadMach, g_RC_dummyThreadAddr);
+        return false;
+    }
+
+    pthread_t pthread = NULL;
+    int createErr = pthread_create_suspended_np(&pthread, NULL,
+        (void *(*)(void *))thread_set_exception_ports_addr, NULL);
+    if (createErr != 0 || !pthread) {
+        printf("[%s:%d] pthread_create_suspended_np failed err=%d thread=%p\n",
+               __FUNCTION__, __LINE__, createErr, pthread);
+        return false;
+    }
+    // Round 41: liveness slot BEFORE any path that can leak the thread. A
+    // helper cancelled while still suspended never runs, so its slot is
+    // freed on the pre-resume error paths below; once resumed, liveness is
+    // proven via the exit trampoline (bounded join at the end).
+    RCHelperSlot *helperSlot = rc_helper_slot_alloc(pthread);
+    if (!helperSlot) {
+        printf("[%s:%d] helper slot table full (%d) — refusing arm\n",
+               __FUNCTION__, __LINE__, RC_HELPER_SLOTS);
+        pthread_cancel(pthread);
+        return false;
+    }
+
+    mach_port_t machThread = pthread_mach_thread_np(pthread);
+    if (!machThread) {
+        printf("[%s:%d] pthread_mach_thread_np returned null for helper thread\n",
+               __FUNCTION__, __LINE__);
+        rc_helper_slot_free(helperSlot);
+        pthread_cancel(pthread);
+        return false;
+    }
+    uint64_t machThreadAddr = rc_task_get_ipc_port_kobject(rc_task_self(), machThread);
+    if (!is_kaddr_valid(machThreadAddr)) {
+        printf("[%s:%d] failed to resolve helper thread kobject mach=0x%x addr=%#llx\n",
+               __FUNCTION__, __LINE__, machThread, machThreadAddr);
+        rc_helper_slot_free(helperSlot);
+        pthread_cancel(pthread);
+        mach_port_deallocate(mach_task_self_, machThread);
+        return false;
+    }
+
+    if(useMigFilterBypass) {
+        mig_bypass_monitor_threads(g_RC_selfThreadAddr, machThreadAddr);
+    }
+
+    arm_thread_state64_internal state;
+    memset(&state, 0, sizeof(state));
+    mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+    kern_return_t kr = thread_get_state(machThread, ARM_THREAD_STATE64,
+                                        (thread_state_t)&state, &count);
+    if (kr != KERN_SUCCESS) {
+        printf("[%s:%d] thread_get_state failed: 0x%x (%s)\n",
+               __FUNCTION__, __LINE__, kr, mach_error_string(kr));
+        rc_helper_slot_free(helperSlot);
+        pthread_cancel(pthread);
+        mach_port_deallocate(mach_task_self_, machThread);
+        return false;
+    }
+
+    uint64_t diver = 0;
+    diver = (uint64_t)state.__flags & __DARWIN_ARM_THREAD_STATE64_USER_DIVERSIFIER_MASK;
+
+    arm_thread_state64_set_pc_fptr(state, thread_set_exception_ports_addr);
+    // Round 41: LR no longer points straight at pthread_exit — it points at
+    // a trampoline that MARKS the helper's liveness slot first (the whole
+    // point of the accounting: a helper that never reaches the trampoline
+    // is wedged in-kernel).
+    arm_thread_state64_set_lr_fptr(state, (void *)rc_helper_exit_trampoline);
+
+    uint64_t exceptionMask = EXC_MASK_GUARD |
+                             EXC_MASK_BAD_ACCESS |
+                             EXC_MASK_BAD_INSTRUCTION |
+                             EXC_MASK_BREAKPOINT |
+                             EXC_MASK_ARITHMETIC;
+
+    state.__x[0] = g_RC_dummyThreadMach;
+    state.__x[1] = exceptionMask;
+    state.__x[2] = exceptionPort;
+    state.__x[3] = EXCEPTION_STATE | MACH_EXCEPTION_CODES;
+    state.__x[4] = ARM_THREAD_STATE64;
+
+    if(useMigFilterBypass)
+        usleep(100000);
+
+    if (!thread_set_state_wrapper(machThread, machThreadAddr,
+                                  (arm_thread_state64_internal *)&state))
+    {
+        rc_helper_slot_free(helperSlot);
+        pthread_cancel(pthread);
+        mach_port_deallocate(mach_task_self_, machThread);
+        return false;
+    }
+
+    if(useMigFilterBypass)
+        usleep(100000);
+
+    {
+        // Round 57: park on THIS thread's ctid (see rc_current_thread_ctid).
+        uint32_t danceCtid = rc_current_thread_ctid();
+        if (!danceCtid) danceCtid = g_RC_selfThreadCtid;
+        rc_thread_set_mutex(g_RC_dummyThreadAddr, danceCtid);
+    }
+
+    if (!thread_resume_wrapper(machThread))
+    {
+        rc_helper_slot_free(helperSlot);
+        pthread_cancel(pthread);
+        mach_port_deallocate(mach_task_self_, machThread);
+        return false;
+    }
+
+    // Poll the helper's kernel stack every 20 ms (was one probe per 200 ms,
+    // which made every SpringBoard arm cost >= 200 ms). Same 2 s budget; a
+    // probe that comes too early just misses and retries, as before. Miss
+    // lines are logged at the old 200 ms cadence so the log doesn't grow.
+    for (int i = 0; i < 100; i++)
+    {
+        usleep(20000);
+        const bool logMiss = (i % 10) == 9;
+
+        // Round 30: a backgrounding can land during the tro-dance (184716 —
+        // deadlocked rbd in this window). Bail BEFORE the direct clearing
+        // call below adds a second in-kernel exception-ports trap; the
+        // candidate arm simply fails and the walk's stop checks abort.
+        // Round 56: the teardown bypass only waives the STOP flag (destroy runs
+        // with stop_requested set). A closed lifecycle gate still aborts the
+        // poll: continuing a tro-dance through a backgrounding transition is
+        // the 14:01 helper wedge.
+        if (excport_gate_blocked() ||
+            (!t_rc_troswap_teardown && remote_call_stop_requested())) {
+            printf("[RC] arm: stop/gate landed mid tro-dance — aborting this "
+                   "candidate's arm (no direct clear)\n");
+            stopGateLandedInDance = true;
+            break;
+        }
+
+        uint64_t kstack = rc_thread_get_kstackptr(machThreadAddr);
+        if (!is_kaddr_valid(kstack)) {
+            if (logMiss) printf("[%s:%d] Failed to get valid kstack (%#llx). Retry...\n",
+                   __FUNCTION__, __LINE__, kstack);
+            continue;
+        }
+
+        uint64_t kernelSP = kread64(kstack + rc_off_arm_kernel_saved_state_sp);
+        if (!is_kaddr_valid(kernelSP)) {
+            if (logMiss) printf("[%s:%d] Failed to get valid SP (%#llx). Retry...\n",
+                   __FUNCTION__, __LINE__, kernelSP);
+            continue;
+        }
+        usleep(100);
+
+        uint64_t pageBase = trunc_page(kernelSP) + 0x3000ULL;
+        if (!is_kaddr_valid(pageBase)) {
+            if (logMiss) printf("[%s:%d] invalid helper stack probe page %#llx\n",
+                   __FUNCTION__, __LINE__, pageBase);
+            continue;
+        }
+        char dataBuff[0x1000];
+        memset(dataBuff, 0, 0x1000);
+        kreadbuf(pageBase, &dataBuff, 0x1000);
+
+        uint64_t needleVal = g_RC_dummyThreadTro;
+        void *match = memmem(dataBuff, 0x1000, &needleVal, sizeof(needleVal));
+        if (!match) {
+            if (logMiss) printf("[%s:%d] Couldn't find g_RC_dummyThreadTro\n", __FUNCTION__, __LINE__);
+            continue;
+        }
+        size_t foundOffset = (size_t)((uint8_t *)match - (uint8_t *)dataBuff);
+        uint64_t found = (uint64_t)foundOffset + 0x3000;
+        memset(dataBuff, 0, 0x1000);
+
+        bool correctTro = false;
+        uint64_t checkAddr = trunc_page(kernelSP) + found + 0x18ULL;
+        uint64_t checkVal  = kread64(checkAddr);
+
+        uint64_t checkAddr2 = trunc_page(kernelSP) + found + 0x10ULL;   // on iPad 7(arm64)/18.3.2, offsets may be different
+        uint64_t checkVal2  = kread64(checkAddr2);
+
+        if (checkVal == exceptionMask || checkVal2 == exceptionMask) {
+            correctTro = true;
+        } else {
+            if (logMiss) printf("[%s:%d] Wrong tro (%#llx/%#llx != %#llx). Retry...\n",
+                   __FUNCTION__, __LINE__, checkVal, checkVal2, exceptionMask);
+//            printf("[%s:%d] Wrong tro = 0x%llx (kread64 from 0x%llx, trunc_page(kernelSP) = 0x%llx), Retry...\n", __FUNCTION__, __LINE__, checkVal, checkAddr, trunc_page(kernelSP));
+//            khexdump(trunc_page(kernelSP), 0x4000);
+//            while(1) {};
+            continue;
+        }
+
+        if (found && correctTro) {
+            if (rc_thread_get_task(currThread) == g_RC_taskAddr) {
+                uint64_t tro = rc_thread_get_t_tro(currThread);
+                if (!is_kaddr_valid(tro)) {
+                    printf("[%s:%d] target thread tro invalid %#llx\n",
+                           __FUNCTION__, __LINE__, tro);
+                    continue;
+                }
+                {
+                    uint64_t savedTro = 0;
+                    if (!thread_read64_checked(trunc_page(kernelSP) + found, &savedTro) ||
+                        savedTro != g_RC_dummyThreadTro) {
+                        printf("[RC] arm: tro-slot signature mismatch slot=%#llx "
+                               "got=%#llx want=%#llx — not retargeting\n",
+                               trunc_page(kernelSP) + found, savedTro,
+                               g_RC_dummyThreadTro);
+                        continue;
+                    }
+                }
+                if (!rc_write_tro_slot(trunc_page(kernelSP) + found,
+                                       g_RC_dummyThreadTro, tro)) {
+                    printf("[RC] arm: tro-slot carrier write failed slot=%#llx "
+                           "target=%#llx — continuing to poll\n",
+                           trunc_page(kernelSP) + found, tro);
+                    continue;
+                }
+                success = true;
+                break;
+            } else {
+                // Round 8: the target thread died mid tro-dance (its slot was
+                // freed/reused — the owning task no longer matches). It will
+                // not come back: stop probing (was 10x 200 ms of pointless
+                // retries and 10 "got empty tro" lines per dead slot, live
+                // copy.log 21:58:32-33), write NOTHING, and let the walk skip
+                // to the next candidate.
+                RC_DEBUG("[%s:%d] target thread gone mid tro-dance — aborting "
+                         "this thread's arming with no write\n",
+                         __FUNCTION__, __LINE__);
+                break;
+            }
+        } else {
+            NSLog(@"[%s:%d] didnt find tro for 0x%llx", __FUNCTION__, __LINE__, (uint64_t)currThread);
+        }
+    }
+
+    {
+        // Round 57: release the dummy mutex the dance parked the helper on.
+        // tsid != 0 => a waiter is on the mutex turnstile: write owner=0 +
+        // LCK_MTX_NEEDS_WAKEUP and then force a real unlock on this mutex from
+        // THIS thread (the inheritor) so lck_mtx_unlock_wakeup runs
+        // waitq_wakeup64_one and the helper's thread_set_exception_ports
+        // returns. tsid == 0 => no waiter (helper still spinning or he left
+        // already): plain 0 is the correct release and never sets a bogus
+        // NEEDS_WAKEUP.
+        uint32_t tsidNow = rc_dummy_mutex_tsid();
+        rc_thread_set_mutex(g_RC_dummyThreadAddr, tsidNow ? 0x40000000u : 0u);
+        printf("[RemoteCall] [RC] tro-dance release: dummy lck_mtx_tsid=0x%x -> "
+               "data=%s\n", tsidNow, tsidNow ? "owner=0|NEEDS_WAKEUP" : "0 (no waiter)");
+        if (tsidNow && MACH_PORT_VALID(g_RC_dummyThreadMach) && !helperSlot->exited) {
+            for (int n = 0; n < 3 && !helperSlot->exited; n++) {
+                arm_thread_state64_internal dummySt;
+                mach_msg_type_number_t dummyCnt = ARM_THREAD_STATE64_COUNT;
+                kern_return_t gkr = thread_get_state(g_RC_dummyThreadMach,
+                    ARM_THREAD_STATE64, (thread_state_t)&dummySt, &dummyCnt);
+                printf("[RemoteCall] [RC] tro-dance wakeup nudge %d: "
+                       "thread_get_state(dummy) kr=%d helper_exited=%d\n",
+                       n + 1, gkr, helperSlot->exited ? 1 : 0);
+                for (int i = 0; i < 20 && !helperSlot->exited; i++) usleep(5000);
+            }
+        }
+    }
+
+    // Round 30: skip the direct clearing trap when a stop/gate landed — this
+    // exact call (in-kernel, dummy-thread lock held, AMFI taking the task
+    // lock) is where 184716 deadlocked against rbd's task_policy_set. The
+    // clear is defensive (the dummy never had live ports unless the helper
+    // completed pre-swap; the dummy never runs, so a stale retarget on it can
+    // never fire) — skipping it is always safer than entering the trap family
+    // in the backgrounding window.
+    if (!excport_gate_blocked() &&
+        (t_rc_troswap_teardown || !remote_call_stop_requested())) {
+        thread_set_exception_ports(g_RC_dummyThreadMach, 0, exceptionPort, EXCEPTION_STATE | MACH_EXCEPTION_CODES, ARM_THREAD_STATE64);
+    } else {
+        printf("[RC] arm: stop/gate active — skipping dummy-thread direct clear "
+               "(defensive only; dummy never runs)\n");
+    }
+
+    if(useMigFilterBypass)
+        usleep(100000);
+
+    // Round 41: bounded join on the helper's exit trampoline. Normally the
+    // helper is long gone (its in-kernel write completed before our tro
+    // write landed), so this exits on the first poll. A helper that is
+    // still in-kernel after 500 ms is wedged (the 184716 ABBA class): count
+    // it, latch fail-closed (set_exception_port_on_thread refuses further
+    // arms), and log LOUDLY — the process must not exit while a thread is
+    // parked in-kernel (un-reaped corpse → black screen on reopen).
+    bool helperExited = false;
+    for (int i = 0; i < 50; i++) {   // 500 ms bound
+        if (helperSlot->exited) { helperExited = true; break; }
+        usleep(10000);
+    }
+    // Round 43 (live 44 false positive): if the abort was stop/gate-induced
+    // — the gate closed during the dance, i.e. we are MID-backgrounding —
+    // a 500 ms silence is NOT wedge evidence. The backgrounding transition
+    // itself delays the helper: runningboardd policy-sets our task right
+    // there (holding our task lock, which the helper's in-kernel
+    // thread_set_exception_ports on our dummy thread needs), and our threads
+    // are deprioritized until the transition settles. Re-join instead of
+    // latching: wait while the gate stays closed (bounded 2 s), then a
+    // 500 ms grace after it reopens — ~3.5 s worst case, vs the 184716
+    // window where a TRUE wedge must still latch. Only a helper that is
+    // still silent after the transition has fully settled is declared
+    // wedged.
+    if (!helperExited &&
+        (stopGateLandedInDance || remote_call_stop_requested() || excport_gate_blocked())) {
+        printf("[RC] arm: helper silent after 500 ms but the abort was "
+               "stop/gate-induced (mid-backgrounding) — extending join; the "
+               "transition itself delays the helper, a true wedge still "
+               "latches\n");
+        uint64_t phaseDeadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+                               + 2ULL * 1000000000ULL;   // gate-closed phase: 2 s
+        while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) < phaseDeadline) {
+            if (helperSlot->exited) { helperExited = true; break; }
+            if (!excport_gate_blocked() && !remote_call_stop_requested())
+                break;   // gate reopened → grace phase below
+            usleep(50000);
+        }
+        for (int i = 0; !helperExited && i < 50; i++) {   // 500 ms grace
+            if (helperSlot->exited) { helperExited = true; break; }
+            usleep(10000);
+        }
+        if (helperExited)
+            printf("[RC] arm: helper exited during the extended (gate-aware) "
+                   "join — transition delay, NOT a wedge; no latch\n");
+    }
+    if (helperExited) {
+        rc_helper_slot_free(helperSlot);
+    } else {
+        int unaccounted = atomic_fetch_add_explicit(&g_rc_helper_unaccounted, 1,
+                                                    memory_order_acq_rel) + 1;
+        helperSlot->counted = 1;   // round 43: a late trampoline exit hands the count back
+        atomic_store_explicit(&g_rc_helper_wedged_latch, true, memory_order_release);
+        printf("[RC] tro-dance helper WEDGED in-kernel — process must not exit; "
+               "refusing further arms this session (helper pthread=%p "
+               "machThread=0x%x kaddr=%#llx, unaccounted=%d)\n",
+               (void *)pthread, machThread, machThreadAddr, unaccounted);
+        // Slot intentionally NOT freed: it is the wedge record (and the
+        // trampoline can still mark it if the kernel ever lets the thread
+        // return — the count stays, conservatively).
+        // Round 42: report FAILURE, not whatever the tro-dance spin concluded.
+        // The 184716-class wedge blocks the helper inside the MIG trap BEFORE
+        // its port write can complete, so the arm state is indeterminate —
+        // returning true would let the caller inject EXC_GUARD into a thread
+        // whose exception port may never have been retargeted (a launchd
+        // crash vector). Caller audit: the arm walk (init) treats false as a
+        // bounded skip/retry (retryCount<3, then the attempt loop ends) and
+        // the synthetic-thread arm retries once then aborts init with the
+        // symmetric cleanup; with the fail-closed latch set, every follow-up
+        // arm is refused instantly, so a wedge degrades to a bounded, honest
+        // init failure — exactly what a wedged-helper session should do.
+        // Residual (documented, pre-existing): if the wedge landed AFTER the
+        // helper's write reached the target, that target stays armed but
+        // unregistered — indistinguishable from the outside, and the session
+        // fails init and tears down regardless.
+        success = false;
+    }
+
+    mach_port_deallocate(mach_task_self_, machThread);
+    return success;
+}
+
+
 
 // Clear the target thread's exception actions through the kernel's own TRO
 // write path (gated TRO swap with port 0; never a direct thread_ro write).
