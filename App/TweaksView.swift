@@ -80,6 +80,13 @@ struct TweaksView: View {
                    "Perspective-tilted Dock with depth",
                    icon: "dock.rectangle")
         }
+        NavigationLink {
+          MobileGooseView()
+        } label: {
+          tweakRow("MobileGoose",
+                   "Walking goose overlay with random turns and HONK bubbles",
+                   icon: "bird.fill")
+        }
       }
 
       Section("Cyanide Tweaks") {

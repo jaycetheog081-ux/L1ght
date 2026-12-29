@@ -231,6 +231,19 @@ fail:
     return NO;
 }
 
+static BOOL RCRunFastLocked(BOOL (^body)(void)) {
+    @synchronized (RCLock()) {
+        // The bulk read session freezes the kernel's global host_vm_info64
+        // cache. Keep it open only while a RemoteCall operation is using KRW,
+        // then restore the kernel cache so SpringBoard/memory-pressure code
+        // never observes our read window.
+        BOOL fast = (L1ghtKernelFastIOBegin() == KRWStatusOK);
+        BOOL ok = body();
+        if (fast) L1ghtKernelFastIOEnd();
+        return ok;
+    }
+}
+
 static BOOL RCInitSpringBoardLocked(void) {
     if (excport_gate_blocked()) {
         RCSetStatus(@"App is backgrounded; RemoteCall deferred");
@@ -299,7 +312,7 @@ void L1ghtRemoteCallStart(L1ghtRemoteCallLogHandler _Nullable handler) {
     RCSetStatus(@"Opening SpringBoard RemoteCall session…");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            @synchronized (RCLock()) {
+            RCRunFastLocked(^BOOL{
                 if (RCInitSpringBoardLocked()) {
                     L1ghtRemoteCallAppendLogCString("SpringBoard RemoteCall session ready");
                 } else {
@@ -308,7 +321,8 @@ void L1ghtRemoteCallStart(L1ghtRemoteCallLogHandler _Nullable handler) {
                 }
                 gBusy = NO;
                 gHandler = nil;
-            }
+                return YES;
+            });
             RCPersistTranscript();
             RCPostUpdate();
         }
@@ -324,7 +338,7 @@ void L1ghtRemoteCallStop(void) {
     RCSetStatus(@"Closing RemoteCall session…");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            @synchronized (RCLock()) {
+            RCRunFastLocked(^BOOL{
                 if (remote_call_has_local_state()) {
                     if (remote_call_inflight_count() == 0) {
                         int rc = destroy_remote_call();
@@ -335,7 +349,8 @@ void L1ghtRemoteCallStop(void) {
                 gReady = NO;
                 RCSetStatus(@"RemoteCall closed");
                 gBusy = NO;
-            }
+                return YES;
+            });
             RCPersistTranscript();
             RCPostUpdate();
         }
@@ -355,7 +370,7 @@ BOOL L1ghtRemoteCallDarkSwordPending(NSInteger tweak) {
 
 BOOL L1ghtRemoteCallApplyDarkSword(NSInteger tweak, BOOL enable) {
     if (tweak < 0 || tweak >= DSTweakCount) return NO;
-    @synchronized (RCLock()) {
+    return RCRunFastLocked(^BOOL{
         if (!RCPrepareOperationLocked()) return NO;
         BOOL ok = NO;
         DSTweak t = (DSTweak)tweak;
@@ -376,14 +391,14 @@ BOOL L1ghtRemoteCallApplyDarkSword(NSInteger tweak, BOOL enable) {
         RCPersistTranscript();
         RCPostUpdate();
         return ok;
-    }
+    });
 }
 
 BOOL L1ghtRemoteCallApplyLayout(double extraLeft, double extraRight,
                                double extraTop, double extraBottom,
                                double dockLeft, double dockRight,
                                double homeScale, double dockScale) {
-    @synchronized (RCLock()) {
+    return RCRunFastLocked(^BOOL{
         if (!RCPrepareOperationLocked()) return NO;
         if (![NSThread isMainThread]) {
             dispatch_sync(dispatch_get_main_queue(), ^{ darksword_layout_prepare_device_info(); });
@@ -395,24 +410,24 @@ BOOL L1ghtRemoteCallApplyLayout(double extraLeft, double extraRight,
         RCPersistTranscript();
         RCPostUpdate();
         return ok;
-    }
+    });
 }
 
 BOOL L1ghtRemoteCallRestoreLayout(void) {
-    @synchronized (RCLock()) {
+    return RCRunFastLocked(^BOOL{
         if (!RCPrepareOperationLocked()) return NO;
         BOOL ok = darksword_layout_restore_in_session();
         RCPersistTranscript();
         RCPostUpdate();
         return ok;
-    }
+    });
 }
 
 BOOL L1ghtRemoteCallApplySBCustomizer(int dockIcons, int hsCols, int hsRows,
                                      BOOL hideLabels, BOOL arrangePages,
                                      int firstPageIcons, int otherPageIcons,
                                      BOOL autoDockApp, NSString *dockBundleID) {
-    @synchronized (RCLock()) {
+    return RCRunFastLocked(^BOOL{
         if (!RCPrepareOperationLocked()) return NO;
         BOOL ok = sbcustomizer_apply_in_session(dockIcons, hsCols, hsRows, hideLabels,
                                                 arrangePages, firstPageIcons, otherPageIcons,
@@ -420,28 +435,28 @@ BOOL L1ghtRemoteCallApplySBCustomizer(int dockIcons, int hsCols, int hsRows,
         RCPersistTranscript();
         RCPostUpdate();
         return ok;
-    }
+    });
 }
 
 BOOL L1ghtRemoteCallRunInSession(BOOL (^work)(void)) {
     if (!work) return NO;
-    @synchronized (RCLock()) {
+    return RCRunFastLocked(^BOOL{
         if (!RCPrepareOperationLocked()) return NO;
         BOOL ok = work();
         RCPersistTranscript();
         RCPostUpdate();
         return ok;
-    }
+    });
 }
 
 BOOL L1ghtRemoteCallRespring(double delaySeconds) {
-    @synchronized (RCLock()) {
+    return RCRunFastLocked(^BOOL{
         if (!RCPrepareOperationLocked()) return NO;
         ASRemovalResult result = respring_schedule_in_session(delaySeconds);
         RCPersistTranscript();
         RCPostUpdate();
         return result != ASRemovalNotScheduled;
-    }
+    });
 }
 
 BOOL L1ghtRemoteCallApplyGridSwitcher(BOOL enable) {
@@ -549,7 +564,7 @@ BOOL L1ghtRemoteCallGravityShake(double force) {
 }
 
 BOOL L1ghtRemoteCallPowercuff(NSString *level) {
-    @synchronized (RCLock()) {
+    return RCRunFastLocked(^BOOL{
         if (remote_call_has_local_state() && remote_call_inflight_count() == 0) {
             destroy_remote_call();
             gReady = NO;
@@ -558,7 +573,7 @@ BOOL L1ghtRemoteCallPowercuff(NSString *level) {
         RCPersistTranscript();
         RCPostUpdate();
         return ok;
-    }
+    });
 }
 
 BOOL L1ghtRemoteCallApplyStatBar(BOOL celsius, BOOL showNet,

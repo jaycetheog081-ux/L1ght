@@ -529,7 +529,247 @@ void L1ghtDock3DStop(void) {
 
 BOOL L1ghtDock3DActive(void) { return atomic_load(&gDock3DActive); }
 
+
+#pragma mark - MobileGoose (RemoteCall port)
+
+typedef struct { double x, y; } LiveGoosePoint;
+
+static _Atomic bool gGooseActive;
+static dispatch_source_t gGooseTimer;
+static uint64_t gGooseWindow;
+static uint64_t gGooseRootView;
+static uint64_t gGooseLabel;
+static uint64_t gGooseBubble;
+static uint64_t gGooseHonks[4];
+static int gGoosePid;
+static double gGooseX, gGooseY, gGooseVX, gGooseVY;
+static double gGooseW = 390.0, gGooseH = 844.0;
+static int gGooseTicks;
+static bool gGooseHonking;
+
+static uint64_t goose_nsstring(const char *s) {
+    uint64_t buf = r_alloc_str(s ?: "");
+    if (!buf) return 0;
+    uint64_t cls = r_class("NSString");
+    uint64_t alloc = r_is_objc_ptr(cls) ? r_msg2(cls, "alloc", 0, 0, 0, 0) : 0;
+    uint64_t str = r_is_objc_ptr(alloc) ? r_msg2(alloc, "initWithUTF8String:", buf, 0, 0, 0) : 0;
+    r_free(buf);
+    return str;
+}
+
+static bool goose_send_double(uint64_t obj, const char *sel, double v) {
+    if (!r_is_objc_ptr(obj)) return false;
+    r_msg2_main_raw(obj, sel, &v, sizeof(v), NULL, 0, NULL, 0, NULL, 0);
+    return true;
+}
+
+static bool goose_set_center(uint64_t obj, double x, double y) {
+    if (!r_is_objc_ptr(obj)) return false;
+    LiveGoosePoint p = { x, y };
+    r_msg2_main_raw(obj, "setCenter:", &p, sizeof(p), NULL, 0, NULL, 0, NULL, 0);
+    return true;
+}
+
+static bool goose_resolve_in_session(void) {
+    gGooseWindow = 0; gGooseRootView = 0; gGooseLabel = 0; gGooseBubble = 0;
+    gGoosePid = remote_call_current_pid();
+    if (gGoosePid <= 0) return false;
+
+    uint64_t app = r_msg2_main(r_class("UIApplication"), "sharedApplication", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(app)) return false;
+
+    uint64_t keyWin = r_msg2_main(app, "keyWindow", 0, 0, 0, 0);
+    uint64_t scene = 0;
+    LiveRect bounds = {0, 0, gGooseW, gGooseH};
+    if (r_is_objc_ptr(keyWin)) {
+        scene = r_msg2_main(keyWin, "windowScene", 0, 0, 0, 0);
+        LiveRect b = {0};
+        if (r_msg2_main_struct_ret(keyWin, "bounds", &b, sizeof(b),
+                                   NULL, 0, NULL, 0, NULL, 0, NULL, 0) && b.w > 80 && b.h > 80) {
+            bounds = b;
+        }
+    }
+    if (!r_is_objc_ptr(scene)) {
+        uint64_t screen = r_msg2_main(r_class("UIScreen"), "mainScreen", 0, 0, 0, 0);
+        LiveRect b = {0};
+        if (r_is_objc_ptr(screen) &&
+            r_msg2_main_struct_ret(screen, "bounds", &b, sizeof(b),
+                                   NULL, 0, NULL, 0, NULL, 0, NULL, 0) && b.w > 80 && b.h > 80) {
+            bounds = b;
+        } else {
+            uint64_t windows = r_msg2_main_retained(app, "windows");
+            if (r_is_objc_ptr(windows)) {
+                uint64_t count = r_msg2_main(windows, "count", 0, 0, 0, 0);
+                if (count > 0 && count < 64) {
+                    uint64_t win = r_msg2_main(windows, "objectAtIndex:", 0, 0, 0, 0);
+                    if (r_is_objc_ptr(win)) {
+                        scene = r_msg2_main(win, "windowScene", 0, 0, 0, 0);
+                        LiveRect b2 = {0};
+                        if (r_msg2_main_struct_ret(win, "bounds", &b2, sizeof(b2),
+                                                   NULL, 0, NULL, 0, NULL, 0, NULL, 0) && b2.w > 80 && b2.h > 80) bounds = b2;
+                    }
+                }
+                r_release(windows);
+            }
+        }
+    }
+    if (!r_is_objc_ptr(scene)) return false;
+    gGooseW = bounds.w; gGooseH = bounds.h;
+
+    uint64_t windowClass = r_class("UIWindow");
+    uint64_t winAlloc = r_msg2(windowClass, "alloc", 0, 0, 0, 0);
+    uint64_t win = r_is_objc_ptr(winAlloc) ? r_msg2_main(winAlloc, "initWithWindowScene:", scene, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(win)) return false;
+    r_msg2_main_raw(win, "setFrame:", &bounds, sizeof(bounds), NULL, 0, NULL, 0, NULL, 0);
+    uint64_t clear = r_msg2_main(r_class("UIColor"), "clearColor", 0, 0, 0, 0);
+    if (r_is_objc_ptr(clear)) r_msg2_main(win, "setBackgroundColor:", clear, 0, 0, 0);
+    goose_send_double(win, "setWindowLevel:", 100000.0);
+    r_msg2_main(win, "setUserInteractionEnabled:", 0, 0, 0, 0);
+
+    uint64_t vcAlloc = r_msg2_main(r_class("UIViewController"), "alloc", 0, 0, 0, 0);
+    uint64_t vc = r_is_objc_ptr(vcAlloc) ? r_msg2_main(vcAlloc, "init", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(vc)) return false;
+    r_msg2_main(win, "setRootViewController:", vc, 0, 0, 0);
+    uint64_t rootView = r_msg2_main(vc, "view", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(rootView)) return false;
+    if (r_is_objc_ptr(clear)) r_msg2_main(rootView, "setBackgroundColor:", clear, 0, 0, 0);
+
+    uint64_t labelClass = r_class("UILabel");
+    LiveRect gooseFrame = {0, 0, 76, 76};
+    uint64_t gAlloc = r_msg2_main(labelClass, "alloc", 0, 0, 0, 0);
+    uint64_t goose = r_is_objc_ptr(gAlloc) ? r_msg2_main_raw(gAlloc, "initWithFrame:", &gooseFrame, sizeof(gooseFrame),
+                                                             NULL, 0, NULL, 0, NULL, 0) : 0;
+    if (!r_is_objc_ptr(goose)) return false;
+    uint64_t emoji = goose_nsstring("\xF0\x9F\xAA\xBF");
+    if (emoji) r_msg2_main(goose, "setText:", emoji, 0, 0, 0, 0);
+    double gooseFontSize = 54.0;
+    uint64_t font = r_msg2_main_raw(r_class("UIFont"), "systemFontOfSize:", &gooseFontSize, sizeof(gooseFontSize),
+                                    NULL, 0, NULL, 0, NULL, 0);
+    if (r_is_objc_ptr(font)) r_msg2_main(goose, "setFont:", font, 0, 0, 0, 0);
+    if (r_is_objc_ptr(clear)) r_msg2_main(goose, "setBackgroundColor:", clear, 0, 0, 0);
+    r_msg2_main(goose, "setTextAlignment:", 1, 0, 0, 0);
+    r_msg2_main(goose, "setUserInteractionEnabled:", 0, 0, 0, 0);
+    r_msg2_main(rootView, "addSubview:", goose, 0, 0, 0);
+
+    LiveRect bubbleFrame = {0, 0, 130, 30};
+    uint64_t bAlloc = r_msg2_main(labelClass, "alloc", 0, 0, 0, 0);
+    uint64_t bubble = r_is_objc_ptr(bAlloc) ? r_msg2_main_raw(bAlloc, "initWithFrame:", &bubbleFrame, sizeof(bubbleFrame),
+                                                              NULL, 0, NULL, 0, NULL, 0) : 0;
+    if (r_is_objc_ptr(bubble)) {
+        const char *honkTexts[4] = { "HONK!", "honk honk", "quack!", "goose!" };
+        for (int i = 0; i < 4; i++) gGooseHonks[i] = goose_nsstring(honkTexts[i]);
+        if (gGooseHonks[0]) r_msg2_main(bubble, "setText:", gGooseHonks[0], 0, 0, 0, 0);
+        double fs = 15.0;
+        uint64_t bfont = r_msg2_main_raw(r_class("UIFont"), "boldSystemFontOfSize:", &fs, sizeof(fs),
+                                         NULL, 0, NULL, 0, NULL, 0);
+        if (r_is_objc_ptr(bfont)) r_msg2_main(bubble, "setFont:", bfont, 0, 0, 0, 0);
+        uint64_t black = r_msg2_main(r_class("UIColor"), "blackColor", 0, 0, 0, 0);
+        uint64_t white = r_msg2_main(r_class("UIColor"), "whiteColor", 0, 0, 0, 0);
+        if (r_is_objc_ptr(black)) r_msg2_main(bubble, "setTextColor:", black, 0, 0, 0, 0);
+        if (r_is_objc_ptr(white)) r_msg2_main(bubble, "setBackgroundColor:", white, 0, 0, 0, 0);
+        r_msg2_main(bubble, "setTextAlignment:", 1, 0, 0, 0);
+        r_msg2_main(bubble, "setNumberOfLines:", 1, 0, 0, 0);
+        r_msg2_main(bubble, "setUserInteractionEnabled:", 0, 0, 0, 0);
+        r_msg2_main(bubble, "setHidden:", 1, 0, 0, 0);
+        r_msg2_main(rootView, "addSubview:", bubble, 0, 0, 0);
+    }
+
+    gGooseWindow = win; gGooseRootView = rootView; gGooseLabel = goose; gGooseBubble = bubble;
+    gGooseX = 40.0 + (double)(arc4random_uniform((uint32_t)fmax(1.0, gGooseW - 150.0)));
+    gGooseY = 90.0 + (double)(arc4random_uniform((uint32_t)fmax(1.0, gGooseH - 240.0)));
+    double angle = (double)(arc4random_uniform(360)) * M_PI / 180.0;
+    gGooseVX = cos(angle) * 46.0;
+    gGooseVY = sin(angle) * 46.0;
+    gGooseTicks = 0; gGooseHonking = false;
+    goose_set_center(goose, gGooseX, gGooseY);
+    if (r_is_objc_ptr(bubble)) goose_set_center(bubble, gGooseX, gGooseY - 58.0);
+    r_msg2_main(win, "setHidden:", 0, 0, 0, 0);
+    if (r_responds_main(win, "orderFront:")) r_msg2_main(win, "orderFront:", 0, 0, 0, 0);
+    printf("[GOOSE] MobileGoose overlay created pid=%d screen=%.0fx%.0f\n", gGoosePid, gGooseW, gGooseH);
+    return true;
+}
+
+static bool goose_tick_in_session(void) {
+    if (!atomic_load(&gGooseActive)) return true;
+    int pid = remote_call_current_pid();
+    if (pid <= 0 || pid != gGoosePid || !r_is_objc_ptr(gGooseLabel) || !r_is_objc_ptr(gGooseWindow)) {
+        if (!goose_resolve_in_session()) return true;
+    }
+    gGooseTicks++;
+    if ((gGooseTicks % 23) == 0) {
+        // New random direction, like MobileGoose's turnToRandomAngle.
+        double angle = (double)(arc4random_uniform(360)) * M_PI / 180.0;
+        double speed = 36.0 + (double)(arc4random_uniform(30));
+        gGooseVX = cos(angle) * speed;
+        gGooseVY = sin(angle) * speed;
+    }
+    double dt = 0.25;
+    gGooseX += gGooseVX * dt;
+    gGooseY += gGooseVY * dt;
+    double maxX = gGooseW - 78.0;
+    double maxY = gGooseH - 180.0;
+    if (gGooseX < 8.0) { gGooseX = 8.0; gGooseVX = fabs(gGooseVX); }
+    if (gGooseX > maxX) { gGooseX = maxX; gGooseVX = -fabs(gGooseVX); }
+    if (gGooseY < 70.0) { gGooseY = 70.0; gGooseVY = fabs(gGooseVY); }
+    if (gGooseY > maxY) { gGooseY = maxY; gGooseVY = -fabs(gGooseVY); }
+    goose_set_center(gGooseLabel, gGooseX, gGooseY);
+    if (r_is_objc_ptr(gGooseBubble)) {
+        goose_set_center(gGooseBubble, gGooseX, gGooseY - 58.0);
+        int phase = gGooseTicks % 36;
+        bool show = (phase >= 18 && phase < 26); // honk for ~2 seconds every 9s
+        if (show != gGooseHonking) {
+            gGooseHonking = show;
+            if (show) {
+                int idx = (int)(arc4random_uniform(4));
+                if (gGooseHonks[idx]) r_msg2_main(gGooseBubble, "setText:", gGooseHonks[idx], 0, 0, 0, 0);
+            }
+            r_msg2_main(gGooseBubble, "setHidden:", show ? 0 : 1, 0, 0, 0, 0);
+        }
+    }
+    return true;
+}
+
+BOOL L1ghtMobileGooseStart(void) {
+    L1ghtMobileGooseStop();
+    atomic_store(&gGooseActive, true);
+    BOOL ok = L1ghtRemoteCallRunInSession(^BOOL{
+        return goose_resolve_in_session();
+    });
+    if (!ok) {
+        atomic_store(&gGooseActive, false);
+        return NO;
+    }
+    gGooseTimer = live_make_timer(NSEC_PER_SEC / 4, ^{
+        if (!atomic_load(&gGooseActive)) return;
+        (void)L1ghtRemoteCallRunInSession(^BOOL{
+            return goose_tick_in_session();
+        });
+    });
+    return YES;
+}
+
+void L1ghtMobileGooseStop(void) {
+    atomic_store(&gGooseActive, false);
+    if (gGooseTimer) {
+        dispatch_source_cancel(gGooseTimer);
+        gGooseTimer = nil;
+    }
+    if (L1ghtRemoteCallIsReady() && r_is_objc_ptr(gGooseWindow)) {
+        (void)L1ghtRemoteCallRunInSession(^BOOL{
+            if (r_is_objc_ptr(gGooseWindow)) {
+                r_msg2_main(gGooseWindow, "setHidden:", 1, 0, 0, 0);
+            }
+            return YES;
+        });
+    }
+    gGooseWindow = 0; gGooseRootView = 0; gGooseLabel = 0; gGooseBubble = 0;
+    gGoosePid = 0; gGooseTicks = 0; gGooseHonking = false;
+}
+
+BOOL L1ghtMobileGooseActive(void) { return atomic_load(&gGooseActive); }
+
 void L1ghtLiveStopAll(void) {
+    L1ghtMobileGooseStop();
     L1ghtLiveStatBarStop();
     L1ghtLiveNSBarStop();
     L1ghtCylinderRebornStop();

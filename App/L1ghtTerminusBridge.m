@@ -25,6 +25,7 @@ static BOOL gTerminusMode;
 static BOOL gBackendActive;
 static BOOL gFastSessionOpen;
 static int gWriteSessionDepth;
+static int gFastIORefs;
 static uint64_t gOurProc;
 static uint64_t gOurTask;
 static uint64_t gKernelBase;
@@ -331,6 +332,35 @@ static int FFEndFastIO(void) {
     return 0;
 }
 
+int L1ghtKernelFastIOBegin(void) {
+    if (!(gBackendActive && krw_is_ready())) {
+        if (!gTerminusMode) return KRWStatusNotReady;
+        int startStatus = L1ghtKernelSessionStart(nil);
+        if (startStatus != 0) return startStatus;
+    }
+    if (!gBackendActive || !krw_is_ready()) return KRWStatusNotReady;
+    if (gFastSessionOpen) {
+        gFastIORefs++;
+        return KRWStatusOK;
+    }
+    int status = FFBeginFastIO();
+    if (status == KRWStatusOK) gFastIORefs = 1;
+    return status;
+}
+
+int L1ghtKernelFastIOEnd(void) {
+    if (!gFastSessionOpen) {
+        gFastIORefs = 0;
+        return KRWStatusOK;
+    }
+    if (gFastIORefs > 1) {
+        gFastIORefs--;
+        return KRWStatusOK;
+    }
+    gFastIORefs = 0;
+    return FFEndFastIO();
+}
+
 static void FFDeactivateKRW(void);
 
 static int FFActivateKRW(void) {
@@ -346,19 +376,26 @@ static int FFActivateKRW(void) {
         return status;
     }
     gBackendActive = YES;
-    // Open the fast bulk session before walking allproc so the process walk
-    // does not pay a sealed ANE round trip for every pointer.
-    if (FFBeginFastIO() != 0) {
-        FFLog(@"activate fast-io begin failed: %@", gLastError);
-        FFDeactivateKRW();
-        return -1;
+    // Walk allproc with a temporary fast bulk session, then close it before
+    // returning. Leaving the bulk session open freezes the kernel's global
+    // host_vm_info64 cache and destabilises SpringBoard.
+    BOOL openedForWalk = NO;
+    if (!gFastSessionOpen) {
+        if (FFBeginFastIO() != 0) {
+            FFLog(@"activate fast-io begin failed: %@", gLastError);
+            FFDeactivateKRW();
+            return -1;
+        }
+        openedForWalk = YES;
     }
     KRWProcessLayout layout = {0};
     if (!FFResolveSelfProcess(&layout)) {
+        if (openedForWalk) FFEndFastIO();
         FFLog(@"activate self-proc resolve failed: %@", gLastError);
         FFDeactivateKRW();
         return -1;
     }
+    if (openedForWalk) FFEndFastIO();
     KRWInfo info = krw_info();
     gKernelBase = info.kernelBase;
     gKernelSlide = info.kernelSlide;
@@ -367,6 +404,7 @@ static int FFActivateKRW(void) {
 }
 
 static void FFDeactivateKRW(void) {
+    gFastIORefs = 0;
     if (gFastSessionOpen) FFEndFastIO();
     if (krw_is_ready()) {
         int status = krw_deinit();

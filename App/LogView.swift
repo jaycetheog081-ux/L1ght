@@ -5,7 +5,7 @@ struct LogView: View {
 
   var body: some View {
     ScrollView {
-      Text(log.text)
+      Text(log.text + (L1ghtRemoteCallTranscript().isEmpty ? "" : "\n\n--- RemoteCall transcript ---\n" + L1ghtRemoteCallTranscript()))
         .font(.caption.monospaced())
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)

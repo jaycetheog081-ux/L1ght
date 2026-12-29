@@ -54,6 +54,13 @@ FOUNDATION_EXPORT int L1ghtKernelRead64(uint64_t address, uint64_t * _Nullable v
 FOUNDATION_EXPORT int L1ghtKernelWrite64(uint64_t address, uint64_t value);
 FOUNDATION_EXPORT int L1ghtKernelReadBuffer(uint64_t address, void *buffer, size_t size);
 FOUNDATION_EXPORT int L1ghtKernelWriteBuffer(uint64_t address, const void *buffer, size_t size);
+
+/// Temporarily opens Terminus's acknowledged bulk read session around a
+/// RemoteCall operation and closes it afterwards (restoring the kernel's
+/// global host_vm_info64 cache that the bulk session freezes). Nested calls
+/// are reference-counted.
+FOUNDATION_EXPORT int L1ghtKernelFastIOBegin(void);
+FOUNDATION_EXPORT int L1ghtKernelFastIOEnd(void);
 FOUNDATION_EXPORT NSString *L1ghtKernelProfileDescription(void);
 FOUNDATION_EXPORT NSString *L1ghtKernelInfoSummary(void);
 FOUNDATION_EXPORT uint64_t L1ghtKernelBaseAddress(void);

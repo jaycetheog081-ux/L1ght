@@ -23,6 +23,13 @@ FOUNDATION_EXPORT BOOL L1ghtDock3DStart(double intensity);
 FOUNDATION_EXPORT void L1ghtDock3DStop(void);
 FOUNDATION_EXPORT BOOL L1ghtDock3DActive(void);
 
+/// MobileGoose RemoteCall port: a walking goose overlay on SpringBoard with
+/// periodic HONK bubbles. Runs from the app-side live timer while the
+/// RemoteCall session is open.
+FOUNDATION_EXPORT BOOL L1ghtMobileGooseStart(void);
+FOUNDATION_EXPORT void L1ghtMobileGooseStop(void);
+FOUNDATION_EXPORT BOOL L1ghtMobileGooseActive(void);
+
 /// Cancels every live timer and restores its SpringBoard state when a session
 /// is still open. Called before the RemoteCall session is torn down.
 FOUNDATION_EXPORT void L1ghtLiveStopAll(void);

@@ -185,6 +185,11 @@ def main():
                and all(s in read("App/Dock3DView.swift") for s in ["Dock 3D", "L1ghtDock3DStart", "intensity"])
     check("L1ght originals: Cylinder Reborn (5 styles) + Dock 3D", ok_cyl and ok_cyl_ui)
 
+    # 11b. MobileGoose RemoteCall port + scoped fast IO
+    ok_goose = all(x in live for x in ["L1ghtMobileGooseStart", "L1ghtMobileGooseStop", "goose_resolve_in_session", "goose_tick_in_session", "goose_nsstring"])
+    ok_fast = all(x in read("RemoteCall/L1ghtRemoteCall.m") for x in ["RCRunFastLocked", "L1ghtKernelFastIOBegin", "L1ghtKernelFastIOEnd"])
+    check("MobileGoose RemoteCall port + scoped Terminus fast-IO session", ok_goose and ok_fast and "MobileGooseView" in read("App/TweaksView.swift"))
+
     # 12. Cyanide tweak coverage in UI
     ui_all = "".join(read(f"App/{f}") for f in [
         "TweaksView.swift", "HomeTweaksView.swift", "AppSwitcherTweaksView.swift",
