@@ -81,3 +81,39 @@ final class L1ghtKeepAlive {
     return url
   }
 }
+
+
+/// Bridges UIKit/SwiftUI lifecycle into the RemoteCall exception-port gate.
+/// The background transition closes the gate; live tweaks are re-enabled only
+/// after the transition settles and the silent keepalive is actually playing.
+final class L1ghtLifecycle {
+  static let shared = L1ghtLifecycle()
+  private var generation = 0
+  private init() {}
+
+  func didBecomeActive() {
+    generation += 1
+    L1ghtRemoteCallAppDidBecomeActive()
+  }
+
+  func didEnterBackground() {
+    generation += 1
+    let token = generation
+    L1ghtRemoteCallSetBackgrounded(true)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+      guard let self, self.generation == token else { return }
+      if L1ghtKeepAlive.shared.isRunning {
+        L1ghtRemoteCallSetBackgroundLive(true)
+        L1ghtLog.shared.append("Lifecycle: background live RemoteCall calls enabled")
+      } else {
+        L1ghtRemoteCallSetBackgroundLive(false)
+        L1ghtLog.shared.append("Lifecycle: keepalive not running; background calls stay off")
+      }
+    }
+  }
+
+  func willTerminate() {
+    generation += 1
+    L1ghtRemoteCallSetTerminating()
+  }
+}

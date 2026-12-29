@@ -14,6 +14,15 @@ FOUNDATION_EXPORT BOOL L1ghtRemoteCallIsReady(void);
 FOUNDATION_EXPORT BOOL L1ghtRemoteCallIsBusy(void);
 FOUNDATION_EXPORT NSString *L1ghtRemoteCallStatus(void);
 
+/// Lifecycle hooks. Call from the app delegate / scene phase: closing the
+/// own-process exception-port gate during background transitions avoids the
+/// runningboardd task_policy_set deadlock, and background-live may be enabled
+/// only after the transition settles while the silent keepalive is playing.
+FOUNDATION_EXPORT void L1ghtRemoteCallAppDidBecomeActive(void);
+FOUNDATION_EXPORT void L1ghtRemoteCallSetBackgrounded(BOOL backgrounded);
+FOUNDATION_EXPORT void L1ghtRemoteCallSetBackgroundLive(BOOL allowed);
+FOUNDATION_EXPORT void L1ghtRemoteCallSetTerminating(void);
+
 /// Opens a SpringBoard RemoteCall session asynchronously. Terminus KRW must
 /// already be initialized and the device/build needs a bundled remotecall
 /// profile.

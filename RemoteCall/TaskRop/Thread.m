@@ -59,31 +59,12 @@ bool thread_read64_checked(uint64_t addr, uint64_t *out)
 
 bool thread_write64_checked(uint64_t addr, uint64_t value)
 {
+    // Always go through kwritebuf: Terminus's acknowledged bulk session
+    // supports writes through observedWriteBufferAtAddress, while the separate
+    // zero/exact carrier transactions must not run while the bulk session is
+    // open. Read-back verification keeps a lost/partial write fail-closed.
     for (int i = 0; i < 6; i++) {
-        if (terminus_backend_active()) {
-            // Terminus H12 carrier rules (Revealer-team/Terminus demo):
-            //  - the unsigned-max store needs a NONZERO high 32-bit lane;
-            //  - it is monotonic, so it can only ADD bits (use it when the new
-            //    qword is a superset of the current one — no transient zero);
-            //  - anything else (bit clear, zero lane, kmax unavailable on the
-            //    socket carrier) goes through the exact store, the only
-            //    reliable route for zeros.
-            uint64_t cur = 0;
-            bool curOk = thread_read64_checked(addr, &cur);
-            if (curOk && cur == value) return true;
-            bool monotonic = curOk && ((value | cur) == value);
-            if (monotonic && (value >> 32) != 0) {
-                int r = krw_kmax64(addr, value);
-                uint64_t maxBack = 0;
-                if (r == 0 && thread_read64_checked(addr, &maxBack) && maxBack == value)
-                    return true;
-                // kmax refused (socket carrier has no kmax) or non-monotonic —
-                // fall through to the exact store.
-            }
-            (void)krw_kwrite64_exact(addr, value);
-        } else {
-            kwrite64(addr, value);
-        }
+        kwrite64(addr, value);
         uint64_t back = 0;
         if (thread_read64_checked(addr, &back) && back == value) return true;
         usleep(2000);
@@ -128,44 +109,16 @@ bool thread_clear_in_mach_exception(uint64_t thread)
     if (!(q & TH_IN_MACH_EXCEPTION)) return true;
 
     if (terminus_backend_active()) {
-        // Terminus demo rc_target_clear_in_mach_exception: the native zero
-        // graph can republish parser residue instead of zero, so a plain zero
-        // is not an exact clear, and the max carrier cannot clear the bit.
-        // Step 1: exact store of zero, verify the bit is gone.
-        // Step 2: max store of [padding=1][options] to restore the non-
-        //         exception option bits (the other fields in this qword are
-        //         transient scheduling state of the parked thread).
-        uint64_t desiredOptions = q & 0xffffULL & ~(uint64_t)TH_IN_MACH_EXCEPTION;
-        int r0 = 0;
-        uint64_t q1 = 0;
-        bool read1 = false;
-        for (int attempt = 0; attempt < 3; attempt++) {
-            r0 = krw_kwrite64_exact(thread + TH_OPTIONS_OFF, 0);
-            read1 = thread_read64_checked(thread + TH_OPTIONS_OFF, &q1);
-            if (r0 == 0 && read1 && !(q1 & TH_IN_MACH_EXCEPTION)) break;
-            printf("[RC] tss: exact zero failed thread=%#llx q=%#llx r=%d now=%#llx "
-                   "(attempt %d/3)\n", thread, q, r0, q1, attempt + 1);
-            usleep(20000);
-        }
-        if (r0 != 0 || !read1 || (q1 & TH_IN_MACH_EXCEPTION))
-            return false;
-        int r1 = krw_kmax64(thread + TH_OPTIONS_OFF, (1ULL << 32) | desiredOptions);
-        bool read2 = thread_read64_checked(thread + TH_OPTIONS_OFF, &q2);
-        if (r1 != 0) {
-            // kmax unavailable (socket carrier active) — exact store the
-            // original qword with only the exception bit cleared.
-            r1 = krw_kwrite64_exact(thread + TH_OPTIONS_OFF,
-                                    q & ~(uint64_t)TH_IN_MACH_EXCEPTION);
-            read2 = thread_read64_checked(thread + TH_OPTIONS_OFF, &q2);
-        }
-        bool ok = read2 && !(q2 & TH_IN_MACH_EXCEPTION);
-        printf("[RemoteCall] [RC] tss: options thread=%#llx q=%#llx zero r=%d -> %#llx max r=%d -> %#llx ok=%d\n",
-               thread, q, r0, q1, r1, q2, ok ? 1 : 0);
+        // Use the bulk observed write path (not the separate zero/exact
+        // carrier) and verify the option bit cleared before replying. The
+        // qword's other bits are preserved.
+        bool ok = thread_write64_checked(thread + TH_OPTIONS_OFF,
+                                         q & ~(uint64_t)TH_IN_MACH_EXCEPTION) &&
+                  thread_read64_checked(thread + TH_OPTIONS_OFF, &q2) &&
+                  !(q2 & TH_IN_MACH_EXCEPTION);
+        printf("[RemoteCall] [RC] tss: options thread=%#llx q=%#llx -> %#llx ok=%d\n",
+               thread, q, q2, ok ? 1 : 0);
         if (ok) {
-            // Fluidity RCPrepareCrossProcessExceptionReply: drain the carrier
-            // AFTER the option-bit clear and immediately before the reply, so
-            // no pending ANE model/store is still in flight when the kernel
-            // applies the state.
             int qs = krw_transport_quiesce(4000);
             printf("[RemoteCall] [RC] tss: transport quiesce r=%d\n", qs);
         }

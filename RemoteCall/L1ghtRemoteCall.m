@@ -3,6 +3,7 @@
 #import "TaskRop/RemoteCall.h"
 #import "TaskRop/Exception.h"
 #import "kexploit/rc_offsets.h"
+#import "kexploit/krw.h"
 #import "kexploit/kutils.h"
 #import "kexploit/terminus_bridge.h"
 #import "tweaks/remote_objc.h"
@@ -24,7 +25,9 @@
 #import "tweaks/sb_materials.h"
 #import "L1ghtLiveTweaks.h"
 #import <pthread.h>
+#import <stdatomic.h>
 #import <string.h>
+#import <time.h>
 #import <unistd.h>
 
 static NSRecursiveLock *RCLock(void) {
@@ -42,6 +45,8 @@ static L1ghtRemoteCallLogHandler gHandler;
 static NSString *gStatus = @"Idle";
 static BOOL gBusy = NO;
 static BOOL gReady = NO;
+static _Atomic uint64_t gSettleUntilNs = 0;
+static const uint64_t kL1ghtActivationSettleNs = 3ULL * 1000000000ULL;
 
 static void RCPostUpdate(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -131,7 +136,106 @@ static BOOL L1ghtRCKernelReady(void) {
     return NO;
 }
 
+void L1ghtRemoteCallAppDidBecomeActive(void) {
+    excport_gate_set_backgrounded(false);
+    uint64_t until = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + kL1ghtActivationSettleNs;
+    uint64_t cur = atomic_load_explicit(&gSettleUntilNs, memory_order_relaxed);
+    if (until > cur) atomic_store_explicit(&gSettleUntilNs, until, memory_order_relaxed);
+}
+
+void L1ghtRemoteCallSetBackgrounded(BOOL backgrounded) {
+    excport_gate_set_backgrounded(backgrounded);
+}
+
+void L1ghtRemoteCallSetBackgroundLive(BOOL allowed) {
+    excport_gate_set_background_live(allowed);
+}
+
+void L1ghtRemoteCallSetTerminating(void) {
+    excport_gate_set_terminating();
+}
+
+// Stable qword read for preflight: a single bulk read can land in the
+// carrier's reject slot and return a stale value.
+static BOOL RCStableRead64(uint64_t addr, uint64_t *out) {
+    if (!out) return NO;
+    uint64_t prev = 0;
+    BOOL have = NO;
+    for (int i = 0; i < 8; i++) {
+        uint64_t v = kread64(addr);
+        if (have && v == prev) { *out = v; return YES; }
+        prev = v;
+        have = YES;
+        usleep(2000);
+    }
+    if (have) *out = prev;
+    return NO;
+}
+
+// Verify the live profile against our own process before ever arming a
+// SpringBoard thread. A wrong/partial offset row must fail closed here instead
+// of corrupting a target thread's state.
+static BOOL RCPreflightLiveOffsets(NSString **whyOut) {
+    NSString *why = nil;
+    uint64_t pidOff = rc_off_proc_p_pid;
+    uint64_t procRoOff = rc_off_proc_p_proc_ro;
+    uint64_t procRoTaskOff = rc_off_proc_ro_pr_task;
+    uint64_t taskThreadsOff = rc_off_task_threads_next;
+    uint64_t threadTroOff = rc_off_thread_t_tro;
+    uint64_t threadTaskOff = rc_off_thread_ro_tro_task;
+    if (!pidOff || !procRoOff || !procRoTaskOff || !taskThreadsOff ||
+        !threadTroOff || !threadTaskOff || !rc_off_thread_ast ||
+        !rc_off_thread_mach_exc_info_code || !rc_off_thread_mach_exc_info_os_reason) {
+        why = @"profile offsets incomplete";
+        goto fail;
+    }
+    uint64_t proc = rc_proc_self();
+    if (!proc || !is_kaddr_valid(proc)) { why = @"self proc unresolved"; goto fail; }
+    uint32_t pid = kread32(proc + pidOff);
+    if (pid != (uint32_t)getpid()) {
+        why = [NSString stringWithFormat:@"self pid mismatch (read %u want %u)", pid, (unsigned)getpid()];
+        goto fail;
+    }
+    uint64_t ro = kread_ptr(proc + procRoOff);
+    if (!is_kaddr_valid(ro)) { why = @"proc_ro invalid"; goto fail; }
+    uint64_t task = rc_proc_task(proc);
+    if (!task || !is_kaddr_valid(task)) { why = @"self task unresolved"; goto fail; }
+    uint64_t selfTask = rc_task_self();
+    if (!selfTask || selfTask != task) {
+        why = [NSString stringWithFormat:@"task mismatch (proc=%#llx self=%#llx)", task, selfTask];
+        goto fail;
+    }
+    uint64_t first = 0;
+    if (!RCStableRead64(task + taskThreadsOff, &first) || !is_kaddr_valid(first)) {
+        why = @"self task thread list invalid"; goto fail;
+    }
+    uint64_t tro = 0;
+    if (!RCStableRead64(first + threadTroOff, &tro) || !is_kaddr_valid(tro)) {
+        why = @"self thread tro invalid"; goto fail;
+    }
+    uint64_t troTask = 0;
+    if (!RCStableRead64(tro + threadTaskOff, &troTask) || troTask != task) {
+        why = [NSString stringWithFormat:@"thread->task mismatch (%#llx vs %#llx)", troTask, task];
+        goto fail;
+    }
+    uint64_t label = proc_get_cred_label(proc);
+    if (!label || !is_kaddr_valid(label)) { why = @"self cred label invalid"; goto fail; }
+    L1ghtRemoteCallAppendLogCString([[NSString stringWithFormat:
+        @"[RC] preflight ok profile=%s selfProc=%#llx selfTask=%#llx t1sz=%#llx va=[%#llx,%#llx]",
+        L1ghtRemoteCallProfileDescription().UTF8String,
+        proc, task, rc_t1sz_boot,
+        rc_VM_MIN_KERNEL_ADDRESS, rc_VM_MAX_KERNEL_ADDRESS] UTF8String]);
+    return YES;
+fail:
+    if (whyOut) *whyOut = why;
+    return NO;
+}
+
 static BOOL RCInitSpringBoardLocked(void) {
+    if (excport_gate_blocked()) {
+        RCSetStatus(@"App is backgrounded; RemoteCall deferred");
+        return NO;
+    }
     if (!L1ghtRCKernelReady()) {
         RCSetStatus(@"Terminus KRW is not ready");
         return NO;
@@ -146,8 +250,23 @@ static BOOL RCInitSpringBoardLocked(void) {
     }
     rc_offsets_init();
     r_settle_set_mode(2);
-    excport_gate_set_backgrounded(false);
     kutils_reset_self_cache();
+    NSString *preflightWhy = nil;
+    if (!RCPreflightLiveOffsets(&preflightWhy)) {
+        NSString *line = [NSString stringWithFormat:@"RemoteCall preflight refused: %@ (profile %@)",
+                          preflightWhy ?: @"unknown", L1ghtRemoteCallProfileDescription()];
+        L1ghtRemoteCallAppendLogCString(line.UTF8String);
+        RCSetStatus([NSString stringWithFormat:@"RemoteCall profile unsafe: %@", preflightWhy ?: @"unknown"]);
+        return NO;
+    }
+    uint64_t settleUntil = atomic_load_explicit(&gSettleUntilNs, memory_order_relaxed);
+    while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) < settleUntil) {
+        if (excport_gate_blocked()) {
+            RCSetStatus(@"App is backgrounded; RemoteCall deferred");
+            return NO;
+        }
+        usleep(100000);
+    }
     BOOL opened = NO;
     for (int attempt = 1; attempt <= 2 && !opened; attempt++) {
         int timeout = attempt == 1 ? 5000 : 12000;
