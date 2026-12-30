@@ -109,12 +109,15 @@ bool thread_clear_in_mach_exception(uint64_t thread)
     if (!(q & TH_IN_MACH_EXCEPTION)) return true;
 
     if (terminus_backend_active()) {
-        // Use the bulk observed write path (not the separate zero/exact
-        // carrier) and verify the option bit cleared before replying. The
-        // qword's other bits are preserved.
-        bool ok = thread_write64_checked(thread + TH_OPTIONS_OFF,
-                                         q & ~(uint64_t)TH_IN_MACH_EXCEPTION) &&
+        // H12/H18 max carrier rejects a qword whose high 32-bit lane is zero;
+        // the high lane here is the 4-byte padding before the next field and
+        // is never read. Keep it set to 1 so the exact/observed write lands
+        // instead of failing after zeroing the word.
+        uint64_t desiredOptions = q & 0xffffULL & ~(uint64_t)TH_IN_MACH_EXCEPTION;
+        uint64_t desired = (1ULL << 32) | desiredOptions;
+        bool ok = thread_write64_checked(thread + TH_OPTIONS_OFF, desired) &&
                   thread_read64_checked(thread + TH_OPTIONS_OFF, &q2) &&
+                  (uint32_t)q2 == (uint32_t)desiredOptions &&
                   !(q2 & TH_IN_MACH_EXCEPTION);
         printf("[RemoteCall] [RC] tss: options thread=%#llx q=%#llx -> %#llx ok=%d\n",
                thread, q, q2, ok ? 1 : 0);

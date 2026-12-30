@@ -1205,11 +1205,14 @@ static bool rc_disable_user_jop(uint64_t thread)
            thread, q, (uint32_t)q, (uint32_t)(q >> 32));
     if (q & 1ULL) return true;
     if (terminus_backend_active()) {
-        // Route through kwritebuf's observed bulk path (the supported write
-        // transaction while Terminus's bulk session is open).
+        // The H12 max carrier rejects a qword with a zero high 32-bit lane
+        // (the 0x17 flags value left the thread unchanged). The high lane is
+        // the 4-byte padding before machine.contextData, never read; set it
+        // to 1 so the write actually lands instead of zeroing the flags.
+        uint64_t desired = (1ULL << 32) | (q | 1ULL);
         uint64_t q2 = 0;
         uint32_t wantFlags = (uint32_t)q | 1U;
-        bool ok = thread_write64_checked(thread + jopFlagsOff, q | 1ULL) &&
+        bool ok = thread_write64_checked(thread + jopFlagsOff, desired) &&
                   thread_read64_checked(thread + jopFlagsOff, &q2) &&
                   (uint32_t)q2 == wantFlags;
         printf("[RemoteCall] [RC] jop: flags_after=%#llx want_flags=%#x ok=%d\n",

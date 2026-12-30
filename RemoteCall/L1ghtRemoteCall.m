@@ -233,13 +233,13 @@ fail:
 
 static BOOL RCRunFastLocked(BOOL (^body)(void)) {
     @synchronized (RCLock()) {
-        // Match Cyanide's working Terminus integration: do NOT hold the bulk
-        // read session here. Terminus's acknowledged bulk session freezes the
-        // kernel's global host_vm_info64 cache (used by SpringBoard and other
-        // processes); keeping it open across a RemoteCall hijack causes a
-        // SpringBoard respring on device. Individual reads/writes use the
-        // ordinary clean paths.
-        return body();
+        // Keep the fast bulk read session open only for the duration of this
+        // RemoteCall operation. It speeds up the ANE carrier while restoring
+        // the kernel's global host_vm_info64 cache before returning to idle.
+        BOOL fast = (L1ghtKernelFastIOBegin() == 0);
+        BOOL ok = body();
+        if (fast) L1ghtKernelFastIOEnd();
+        return ok;
     }
 }
 
