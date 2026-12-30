@@ -187,7 +187,7 @@ def main():
 
     # 11b. MobileGoose RemoteCall port + scoped fast IO
     ok_goose = all(x in live for x in ["L1ghtMobileGooseStart", "L1ghtMobileGooseStop", "goose_resolve_in_session", "goose_tick_in_session", "goose_nsstring"])
-    ok_fast = all(x in read("RemoteCall/L1ghtRemoteCall.m") for x in ["RCRunFastLocked", "L1ghtKernelFastIOBegin", "L1ghtKernelFastIOEnd"])
+    ok_fast = all(x in read("RemoteCall/L1ghtRemoteCall.m") for x in ["RCRunFastLocked"]) and "L1ghtKernelFastIOBegin" in read("App/L1ghtTerminusBridge.m")
     check("MobileGoose RemoteCall port + scoped Terminus fast-IO session", ok_goose and ok_fast and "MobileGooseView" in read("App/TweaksView.swift"))
 
     # 12. Cyanide tweak coverage in UI
